@@ -96,3 +96,5 @@ ov5678_lsc.txt
 # open thermal HAL: build product of thermal/build.sh (Docker + NDK), not committed
 /usb/gbos_thermal_hal
 /thermal/out/
+# open charge-control HAL intermediates (usb/gbos_charge_control_hal is tracked)
+/charge-control/out/

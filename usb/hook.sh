@@ -577,6 +577,30 @@ gbos_thermal_hal_hide_google() {
   [ "$_th_hidden" -gt 0 ] || log "hook: thermal HAL: cannot hide Google's thermal-service rc, both HALs will try to register IThermal/default"
 }
 
+# --- charge control HAL ---
+# Open desktop charge-control HAL (charge-control/charge_control_hal.cpp, usb/gbos_charge_control_hal on the stick),
+# off unless CHARGE_CONTROL_HAL=1 in gbos.cfg. Implements com.android.desktop.power.IDesktopPowerChargeControl/default
+# against /sys/class/power_supply/*/charge_control_*_threshold so Android 17 Desktop's native Settings -> Battery ->
+# Charging optimization (Limit to 80%) toggle works directly without CrosEC.
+# Runs as root in hal_desktop_charge_control_default so it has both the VINTF binder domain and sysfs write access.
+gbos_charge_control_hal_select() {
+  GBOS_CHARGE_CONTROL_HAL_RC=
+  [ "${CHARGE_CONTROL_HAL:-0}" = 1 ] || return 0
+  if [ ! -x "$G/gbos_charge_control_hal" ]; then
+    log "hook: CHARGE_CONTROL_HAL=1 but gbos/gbos_charge_control_hal is missing or not executable: charge_control stays disabled"
+    return 0
+  fi
+  GBOS_CHARGE_CONTROL_HAL_RC="# Open desktop charge-control HAL (charge-control/charge_control_hal.cpp) for Settings Charging optimization.
+service gbos_charge_control_hal /postinstall/gbos/gbos_charge_control_hal
+    class hal
+    user root
+    group root
+    seclabel u:r:hal_desktop_charge_control_default:s0
+    interface aidl com.android.desktop.power.IDesktopPowerChargeControl/default"
+  log "hook: charge-control HAL: open gbos_charge_control_hal selected (CHARGE_CONTROL_HAL=1)"
+}
+# --- end charge control HAL ---
+
 gbos_configure_kvm_trace() {
   GBOS_KVM_TRACE_SETUP=
   GBOS_KVM_TRACE_ON=
@@ -1517,6 +1541,7 @@ fi
   gbos_tablet_mode_config
   gbos_sysupdate_rc
   gbos_thermal_hal_select
+  gbos_charge_control_hal_select
   gbos_ath11k_wifi_tuning
   gbos_mt7921_wifi_tuning
   gbos_apps_rc
@@ -1927,6 +1952,8 @@ service gbos_soft_gk /postinstall/gbos/soft_gk
     interface aidl android.hardware.gatekeeper.IGatekeeper/default
 
 $GBOS_THERMAL_HAL_RC
+
+$GBOS_CHARGE_CONTROL_HAL_RC
 
 $FPRC
 
@@ -2788,7 +2815,9 @@ if [ -f $G/audio/gbos-hda-pch/audio_config.xml ]; then
 fi
 # apgetty (UART shell) has no UART configured here and crash-loops
 : > /tmp/empty.rc && mount --bind /tmp/empty.rc /new/system_ext/etc/init/apgetty.rc && log "hook: apgetty disabled"
-mount --bind /tmp/empty.rc /new/vendor/etc/init/hal_desktop_charge_control_default.rc 2>/dev/null && log "hook: charge_control disabled"
+if mount --bind /tmp/empty.rc /new/vendor/etc/init/hal_desktop_charge_control_default.rc 2>/dev/null; then
+  [ -n "${GBOS_CHARGE_CONTROL_HAL_RC:-}" ] && log "hook: Google charge_control disabled (gbos_charge_control_hal active)" || log "hook: charge_control disabled"
+fi
 mount --bind /tmp/empty.rc /new/vendor/etc/init/suspend_notification_service.rc 2>/dev/null && log "hook: suspend_notification disabled"
 mount --bind /tmp/empty.rc /new/vendor/etc/init/suspend_diagnostics.rc 2>/dev/null && log "hook: suspend_diagnostics disabled"
 # --- pstore release (tested by tools/test_firmware_lockdown.sh) ---
