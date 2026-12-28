@@ -100,10 +100,12 @@ int ClassifyZone(const std::string& sysfs_type) {
     std::string t = Lower(sysfs_type);
     if (Has(t, "skin") || t == "tskn") return kSkin;
     if (Has(t, "bat") || t == "chrg" || Has(t, "charger")) return kBattery;
-    if (Has(t, "gpu")) return kGpu;
-    if (Has(t, "wifi") || Has(t, "wlan")) return kWifi;
+    if (Has(t, "gpu") || Has(t, "radeon") || Has(t, "nouveau") || t == "i915" || t == "xe") return kGpu;
+    if (Has(t, "wifi") || Has(t, "wlan") || Has(t, "mt79") || Has(t, "iwlwifi") ||
+        Has(t, "ath10k") || Has(t, "ath11k") || Has(t, "ath12k") || Has(t, "rtw")) return kWifi;
     if (t == "ambf" || Has(t, "ambient")) return kAmbient;
-    if (Has(t, "cpu") || Has(t, "x86_pkg") || Has(t, "coretemp") || Has(t, "package")) return kCpu;
+    if (Has(t, "cpu") || Has(t, "x86_pkg") || Has(t, "coretemp") || Has(t, "package") ||
+        Has(t, "k10temp") || Has(t, "zenpower") || t == "tctl" || t == "tdie") return kCpu;
     if (Has(t, "soc")) return kSoc;
     return kUnknown;
 }
@@ -115,7 +117,70 @@ int SeverityFor(const Zone& z) {
     return kNone;
 }
 
-std::vector<Zone> ReadZones(const std::string& root) {
+namespace {
+
+void ReadHwmonZones(const std::string& hwmon_root, std::map<std::string, int>* seen,
+                    std::vector<Zone>* zones) {
+    for (int n : ListNumbered(hwmon_root, "hwmon")) {
+        std::string dir = hwmon_root + "/hwmon" + std::to_string(n);
+        std::string name;
+        if (!ReadFile(dir + "/name", &name) || name.empty()) continue;
+        if (name == "acpitz" && seen->count("acpitz") > 0) continue;
+
+        struct SensorEntry {
+            int idx;
+            long long mdeg;
+            std::string label;
+        };
+        std::vector<SensorEntry> found;
+        for (int k = 1; k <= 16; k++) {
+            std::string base = dir + "/temp" + std::to_string(k);
+            long long mdeg;
+            if (!ReadInt(base + "_input", &mdeg)) continue;
+            std::string label;
+            (void)ReadFile(base + "_label", &label);
+            found.push_back({k, mdeg, label});
+        }
+
+        for (const auto& s : found) {
+            std::string base_name = name;
+            if (found.size() > 1 && !s.label.empty()) {
+                base_name = name + ":" + s.label;
+            }
+            std::string zname = base_name;
+            int count = (*seen)[base_name]++;
+            if (count > 0) {
+                zname = base_name + "-" + std::to_string(s.idx);
+            }
+
+            Zone z;
+            z.name = zname;
+            z.type = ClassifyZone(name);
+            if (z.type == kUnknown && !s.label.empty()) {
+                z.type = ClassifyZone(s.label);
+            }
+            z.celsius = static_cast<float>(s.mdeg) / 1000.0f;
+
+            for (int i = 0; i < kSeverityCount; i++) z.hot[i] = kNaN;
+            DefaultHot(z.type, z.hot);
+
+            long long crit_mdeg;
+            if (ReadInt(dir + "/temp" + std::to_string(s.idx) + "_crit", &crit_mdeg)) {
+                float crit_c = static_cast<float>(crit_mdeg) / 1000.0f;
+                z.hot[kShutdown] = crit_c;
+                for (int i = kLight; i <= kEmergency; i++) {
+                    if (!std::isnan(z.hot[i]) && z.hot[i] >= crit_c) z.hot[i] = kNaN;
+                }
+            }
+            z.severity = SeverityFor(z);
+            zones->push_back(z);
+        }
+    }
+}
+
+}  // namespace
+
+std::vector<Zone> ReadZones(const std::string& root, const std::string& hwmon_root) {
     std::vector<Zone> zones;
     std::map<std::string, int> seen;
     for (int n : ListNumbered(root, "thermal_zone")) {
@@ -133,6 +198,9 @@ std::vector<Zone> ReadZones(const std::string& root) {
         FillThresholds(dir, z.type, z.hot);
         z.severity = SeverityFor(z);
         zones.push_back(z);
+    }
+    if (!hwmon_root.empty()) {
+        ReadHwmonZones(hwmon_root, &seen, &zones);
     }
     return zones;
 }

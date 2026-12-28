@@ -16,6 +16,7 @@ extern "C" {
 binder_exception_t AServiceManager_addService(AIBinder* binder, const char* instance) __attribute__((weak));
 bool ABinderProcess_setThreadPoolMaxThreadCount(uint32_t numThreads) __attribute__((weak));
 void ABinderProcess_joinThreadPool(void) __attribute__((weak));
+void AIBinder_markVintfStability(AIBinder* binder) __attribute__((weak));
 // Only the test client (test_client.cpp) uses this one.
 AIBinder* AServiceManager_waitForService(const char* instance) __attribute__((weak));
 #ifdef __cplusplus

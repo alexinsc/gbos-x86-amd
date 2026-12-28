@@ -127,6 +127,40 @@ int main(int argc, char** argv) {
     CHECK(ClassifyZone("BAT0") == kBattery && ClassifyZone("CHRG") == kBattery);
     CHECK(ClassifyZone("nvme") == kUnknown && ClassifyZone("TMEM") == kUnknown);
     CHECK(ClassifyZone("amdgpu") == kGpu && ClassifyZone("AMBF") == kAmbient);
+    CHECK(ClassifyZone("k10temp") == kCpu && ClassifyZone("mt7921_phy0") == kWifi);
+
+    // 6. AMD Ryzen hwmon fallback (k10temp, amdgpu, mt7921_phy0, nvme, acpitz dedup).
+    Fresh();
+    Put("thermal/thermal_zone0/type", "acpitz");
+    Put("thermal/thermal_zone0/temp", "52000");
+    Put("hwmon/hwmon1/name", "acpitz");
+    Put("hwmon/hwmon1/temp1_input", "52000");
+    Put("hwmon/hwmon3/name", "nvme");
+    Put("hwmon/hwmon3/temp1_input", "37850");
+    Put("hwmon/hwmon3/temp1_label", "Composite");
+    Put("hwmon/hwmon6/name", "amdgpu");
+    Put("hwmon/hwmon6/temp1_input", "51000");
+    Put("hwmon/hwmon6/temp1_label", "edge");
+    Put("hwmon/hwmon7/name", "k10temp");
+    Put("hwmon/hwmon7/temp1_input", "52750");
+    Put("hwmon/hwmon7/temp1_label", "Tctl");
+    Put("hwmon/hwmon7/temp1_crit", "95000");
+    Put("hwmon/hwmon9/name", "mt7921_phy0");
+    Put("hwmon/hwmon9/temp1_input", "42000");
+    z = ReadZones(root + "/thermal", root + "/hwmon");
+    CHECK(z.size() == 5);
+    const Zone* k10 = Find(z, "k10temp");
+    CHECK(k10 && k10->type == kCpu && std::fabs(k10->celsius - 52.75f) < 0.001f);
+    CHECK(k10 && k10->hot[kLight] == 80 && k10->hot[kSevere] == 90 &&
+          std::isnan(k10->hot[kCritical]) && std::isnan(k10->hot[kEmergency]) &&
+          k10->hot[kShutdown] == 95);
+    const Zone* gpu = Find(z, "amdgpu");
+    CHECK(gpu && gpu->type == kGpu && std::fabs(gpu->celsius - 51.0f) < 0.001f);
+    const Zone* wifi2 = Find(z, "mt7921_phy0");
+    CHECK(wifi2 && wifi2->type == kWifi && std::fabs(wifi2->celsius - 42.0f) < 0.001f);
+    const Zone* nvme = Find(z, "nvme");
+    CHECK(nvme && nvme->type == kUnknown && std::fabs(nvme->celsius - 37.85f) < 0.001f);
+    CHECK(Find(z, "acpitz") && !Find(z, "acpitz-1"));
 
     if (failures) { printf("%d check(s) failed\n", failures); return 1; }
     printf("THERMAL_ZONES_TEST_PASS\n");

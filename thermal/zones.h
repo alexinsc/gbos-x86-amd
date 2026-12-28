@@ -33,9 +33,10 @@ struct Cooling {
     long long value = 0;    // cur_state
 };
 
-// `root` is /sys/class/thermal on a device. Zones that cannot be read (disabled, policy-only
-// zones such as INT3400 that have no temperature, I/O errors) are left out, silently.
-std::vector<Zone> ReadZones(const std::string& root);
+// `root` is /sys/class/thermal on a device; `hwmon_root` (when non-empty, e.g. /sys/class/hwmon)
+// adds hwmon temperature sensors such as k10temp, amdgpu, and mt7921_phy0 for laptops (especially
+// AMD Ryzen) that expose few or no thermal_zone* entries. Zones that cannot be read are skipped.
+std::vector<Zone> ReadZones(const std::string& root, const std::string& hwmon_root = "");
 std::vector<Cooling> ReadCooling(const std::string& root);
 
 int ClassifyZone(const std::string& sysfs_type);

@@ -84,7 +84,8 @@ ndk::ScopedAStatus BadArg(const char* why) {
 
 class Thermal : public BnThermal {
   public:
-    explicit Thermal(std::string root) : root_(std::move(root)) {
+    Thermal(std::string root, std::string hwmon_root)
+        : root_(std::move(root)), hwmon_root_(std::move(hwmon_root)) {
         poller_ = std::thread([this] { PollLoop(); });
     }
     ~Thermal() override {
@@ -174,7 +175,7 @@ class Thermal : public BnThermal {
 
     ndk::ScopedAStatus Temps(bool filtered, TemperatureType type, std::vector<Temperature>* out) {
         out->clear();
-        for (const auto& z : gt::ReadZones(root_)) {
+        for (const auto& z : gt::ReadZones(root_, hwmon_root_)) {
             if (!filtered || z.type == static_cast<int>(type)) out->push_back(ToTemperature(z));
         }
         return ndk::ScopedAStatus::ok();
@@ -182,7 +183,7 @@ class Thermal : public BnThermal {
     ndk::ScopedAStatus Thresholds(bool filtered, TemperatureType type,
                                   std::vector<TemperatureThreshold>* out) {
         out->clear();
-        for (const auto& z : gt::ReadZones(root_)) {
+        for (const auto& z : gt::ReadZones(root_, hwmon_root_)) {
             if (!filtered || z.type == static_cast<int>(type)) out->push_back(ToThreshold(z));
         }
         return ndk::ScopedAStatus::ok();
@@ -231,7 +232,7 @@ class Thermal : public BnThermal {
             }
             std::vector<Sub> subs = cbs_;
             l.unlock();
-            for (const auto& z : gt::ReadZones(root_)) {
+            for (const auto& z : gt::ReadZones(root_, hwmon_root_)) {
                 int before = last.count(z.name) ? last[z.name] : gt::kNone;
                 last[z.name] = z.severity;
                 if (before == z.severity) continue;
@@ -248,6 +249,7 @@ class Thermal : public BnThermal {
     }
 
     const std::string root_;
+    const std::string hwmon_root_;
     std::mutex mu_;
     std::condition_variable cv_;
     bool stop_ = false;
@@ -261,13 +263,16 @@ class Thermal : public BnThermal {
 
 int main(int argc, char** argv) {
     const std::string root = argc > 1 ? argv[1] : "/sys/class/thermal";  // argv[1]: a fake tree, for tests
+    const std::string hwmon_root =
+            argc > 2 ? argv[2] : (argc > 1 ? "" : "/sys/class/hwmon");
 
     if (Trace()) __android_log_set_logger(__android_log_stderr_logger);  // libbinder's own log lines too
     STEP("start");
-    auto zones = gbos_thermal::ReadZones(root);
+    auto zones = gbos_thermal::ReadZones(root, hwmon_root);
     auto cdevs = gbos_thermal::ReadCooling(root);
     if (zones.empty()) {
-        LOGI("no readable thermal zones under %s: reporting empty lists, nothing to poll", root.c_str());
+        LOGI("no readable thermal zones under %s (hwmon: %s): reporting empty lists, nothing to poll",
+             root.c_str(), hwmon_root.c_str());
     } else {
         std::string names;
         for (const auto& z : zones) names += (names.empty() ? "" : ",") + z.name;
@@ -282,11 +287,14 @@ int main(int argc, char** argv) {
     }
     ABinderProcess_setThreadPoolMaxThreadCount(0);
     STEP("making the service");
-    auto thermal = ndk::SharedRefBase::make<aidl::android::hardware::thermal::Thermal>(root);
+    auto thermal = ndk::SharedRefBase::make<aidl::android::hardware::thermal::Thermal>(
+            root, hwmon_root);
     STEP("registering with servicemanager");
+    auto binder = thermal->asBinder();
+    if (AIBinder_markVintfStability) AIBinder_markVintfStability(binder.get());
     const std::string instance =
             std::string(aidl::android::hardware::thermal::IThermal::descriptor) + "/default";
-    binder_exception_t added = AServiceManager_addService(thermal->asBinder().get(), instance.c_str());
+    binder_exception_t added = AServiceManager_addService(binder.get(), instance.c_str());
     if (added != STATUS_OK) {
         LOGE("cannot register %s (%d)", instance.c_str(), added);
         return 1;
