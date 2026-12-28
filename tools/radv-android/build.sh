@@ -28,7 +28,7 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends llvm-19
 WORKDIR /w
 DOCKERFILE
 docker volume create gbos-swsr >/dev/null
-docker run --rm --platform linux/amd64 -e KEEP_BUILD="${KEEP_BUILD:-0}" -e VK=$VK -e NAME=$NAME -e LIB=$LIB -v gbos-swsr:/w -v "$HERE":/h:ro -v "$OUT":/out gbos-radvbuild sh -ec '
+docker run --rm --platform linux/amd64 -e KEEP_BUILD="${KEEP_BUILD:-0}" -e MARCH="${MARCH:-}" -e LTO="${LTO:-0}" -e VK=$VK -e NAME=$NAME -e LIB=$LIB -v gbos-swsr:/w -v "$HERE":/h:ro -v "$OUT":/out gbos-radvbuild sh -ec '
   cd /w
   NDK=/w/android-ndk-r30
   if [ ! -d $NDK ]; then
@@ -76,11 +76,15 @@ docker run --rm --platform linux/amd64 -e KEEP_BUILD="${KEEP_BUILD:-0}" -e VK=$V
   fi
   TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
   SDK=34
+  MARCH_FLAGS=""
+  if [ -n "${MARCH:-}" ]; then
+    MARCH_FLAGS=", \"-march=$MARCH\", \"-mtune=$MARCH\""
+  fi
   cat > cross.txt <<EOF
 [binaries]
 ar = "$TC/llvm-ar"
-c = ["$TC/x86_64-linux-android$SDK-clang", "-fno-exceptions", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]
-cpp = ["$TC/x86_64-linux-android$SDK-clang++", "-fno-exceptions", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-static-libstdc++"]
+c = ["$TC/x86_64-linux-android$SDK-clang", "-fno-exceptions", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables"$MARCH_FLAGS]
+cpp = ["$TC/x86_64-linux-android$SDK-clang++", "-fno-exceptions", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-static-libstdc++"$MARCH_FLAGS]
 c_ld = "lld"
 cpp_ld = "lld"
 strip = "$TC/llvm-strip"
@@ -125,12 +129,16 @@ EOF
     CLC_ARGS="-Dmesa-clc=system -Dprecomp-compiler=system"
   fi
   MB=/w/mesa-b-$VK
-  BUILD_KEY=$MESA_TAG-$DRM_TAG-$VK
+  BUILD_KEY=$MESA_TAG-$DRM_TAG-$VK-${MARCH:-generic}-lto${LTO:-0}
+  LTO_ARGS=
+  if [ "${LTO:-0}" = 1 ]; then
+    LTO_ARGS="-Db_lto=true -Db_lto_mode=thin"
+  fi
   if [ ! -f $MB.key ] || [ "$(cat $MB.key)" != "$BUILD_KEY" ]; then
     rm -rf $MB
   fi
   [ "${KEEP_BUILD:-0}" = 1 ] || rm -rf $MB
-  [ -d $MB ] || meson setup $MB . --cross-file /w/cross.txt --prefix=/w/mesa-out --buildtype=release -Db_ndebug=true -Dstrip=true \
+  [ -d $MB ] || meson setup $MB . --cross-file /w/cross.txt --prefix=/w/mesa-out --buildtype=release -Db_ndebug=true -Dstrip=true $LTO_ARGS \
     -Dc_args="-I/w/sys/include -I/w/sys/include/libdrm" -Dcpp_args="-I/w/sys/include -I/w/sys/include/libdrm" -Dplatforms=android -Dandroid-stub=true -Dplatform-sdk-version=$SDK -Dandroid-libbacktrace=disabled -Dcpp_rtti=false \
     -Dvulkan-drivers=$VK -Dgallium-drivers= -Dllvm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dgbm=disabled -Dglx=disabled \
     -Dglvnd=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dshader-cache=enabled -Dbuild-tests=false -Dvulkan-layers= \

@@ -24,3 +24,19 @@ while read -r kind rel want file rest; do
     fi
   done
 done < $M
+
+# Opt-in hot Zen 3 isa_emu bypasses (ISA_HOT_PATCHES=1 in gbos.cfg -> ro.gbos.isa_hot_patches=1)
+if command -v getprop >/dev/null 2>&1 && [ "$(getprop ro.gbos.isa_hot_patches)" = 1 ]; then
+  for _spec in \
+    "/apex/com.android.runtime/lib64/bionic/libc.so:cb7b088eaf73ea0100a91d4c40052c519bb5809e64e1dd1168604bfeb74bea91:/postinstall/gbos/patched/libc.so" \
+    "/apex/com.android.runtime/bin/linker64:72a818e0c73483b9b6946348d689a5009f8a1fc9067f533f75a4083cc6161856:/postinstall/gbos/patched/linker64"; do
+    _t=${_spec%%:*}; _rest=${_spec#*:}; _w=${_rest%%:*}; _p=${_rest#*:}
+    [ -f "$_t" ] && [ -f "$_p" ] || continue
+    _h=$(sha256sum "$_t" | cut -d' ' -f1)
+    if [ "$_h" = "$_w" ]; then
+      mount -o bind "$_p" "$_t" && log -t gbos "apex_patch: isa_hot patched $_t" || log -t gbos "apex_patch: isa_hot bind FAILED $_t"
+    else
+      log -t gbos "apex_patch: isa_hot $_t left alone (sha256 $_h)"
+    fi
+  done
+fi

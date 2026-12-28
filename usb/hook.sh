@@ -170,6 +170,29 @@ gbos_zram_setup() {
 }
 gbos_zram_setup
 
+gbos_nvme_tune() {
+  [ "${NVME_TUNE:-0}" = 1 ] || return 0
+  _nv_sys=${SYSFS_ROOT:-/sys}
+  _nv_ra=${NVME_READ_AHEAD_KB:-256}
+  case "$_nv_ra" in ''|*[!0-9]*|0) _nv_ra=256;; esac
+  _nv_list=
+  for _nq in "$_nv_sys"/block/nvme*/queue; do
+    [ -d "$_nq" ] || continue
+    _nd=${_nq%/queue}; _nd=${_nd##*/}
+    if [ -f "$_nq/scheduler" ] && grep -qw none "$_nq/scheduler" 2>/dev/null; then
+      echo none > "$_nq/scheduler" 2>/dev/null || true
+    fi
+    if [ -f "$_nq/read_ahead_kb" ]; then
+      echo "$_nv_ra" > "$_nq/read_ahead_kb" 2>/dev/null || true
+    fi
+    _nv_sched=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$_nq/scheduler" 2>/dev/null)
+    _nv_list="$_nv_list ${_nd}(sched=${_nv_sched:-?},ra=${_nv_ra}k)"
+  done
+  [ -n "$_nv_list" ] && log "hook: nvme: tuned$_nv_list"
+  return 0
+}
+gbos_nvme_tune
+
 # The HID-IIO sensor HAL runs as system and writes these attributes when activating or batching.
 # The stock ueventd rules cover an unprefixed sampling_frequency, but HID exposes the prefixed names.
 gbos_sensor_ueventd() {
@@ -540,11 +563,18 @@ service gbos_thermal_hal /postinstall/gbos/gbos_thermal_hal
 gbos_thermal_hal_hide_google() {
   [ -n "${GBOS_THERMAL_HAL_RC:-}" ] || return 0
   : > /tmp/empty.rc
-  if mount --bind /tmp/empty.rc "$1/vendor/etc/init/android.hardware.thermal-service.pixel.rc"; then
-    log "hook: thermal HAL: Google's android.hardware.thermal-service.pixel not started"
-  else
-    log "hook: thermal HAL: cannot hide Google's thermal-service rc, both HALs will try to register IThermal/default"
-  fi
+  _th_hidden=0
+  for _th_rc in android.hardware.thermal-service.pixel.rc android.hardware.thermal-service.desktop.rc; do
+    if [ -f "$1/vendor/etc/init/$_th_rc" ]; then
+      if mount --bind /tmp/empty.rc "$1/vendor/etc/init/$_th_rc"; then
+        _th_hidden=$((_th_hidden + 1))
+        log "hook: thermal HAL: Google's ${_th_rc%.rc} not started"
+      else
+        log "hook: thermal HAL: cannot hide Google's $_th_rc"
+      fi
+    fi
+  done
+  [ "$_th_hidden" -gt 0 ] || log "hook: thermal HAL: cannot hide Google's thermal-service rc, both HALs will try to register IThermal/default"
 }
 
 gbos_configure_kvm_trace() {
@@ -583,8 +613,11 @@ gbos_configure_kvm_trace() {
 GBOS_GRALLOC_SHA=d48536951fd0e9643e71a5c8843e90833ce3e212e182782185470e2fbbfad673
 GBOS_LIBGBM_SHA=64a0f2537a5917822cb3f538dc74229e7ccf4ca45a30265bb97f742678ba294e
 # vulkan.intel.so is replaced whole (nothing of it is reused), so every Google build's copy is listed: 16833189, 17068098.
-# tools/port_build.py checks these three against a new build (FAIL when the new copy is not listed).
+# tools/port_build.py checks these four against a new build (FAIL when the new copy is not listed).
 GBOS_VKINTEL_SHA="5c687450523ea9ed9e8d4d9cc98ef4fef6c8d592d46db4bf425ad571dc6f7c73 1fd3a1230c4bbd3815d958d305548b7dd2d74f6ad84e7dfa6f96819352dfa5b3"
+GBOS_HWC3_SHA=691171eadb61519abbe34c40796a03e8904f399ce66b5c944da04731679fb371
+GBOS_IHD_SHA=df201109d84aa6b66a8349a862aed4aac1fc3bc122cd2df337441088a996c68c
+GBOS_IGDGMM_SHA=fec3a08af86c7bc4d71ce50bf458c6875aae43acad51467c165cd02c1544609a
 # "cardN driver" per DRM card (connectors like card0-eDP-1 are skipped); driver "none" = no driver bound.
 gbos_gpu_cards() {
   for c in ${SYSFS:-/sys}/class/drm/card*; do
@@ -699,8 +732,6 @@ gbos_gpu_vulkan() {
 # (b) SwiftShader over the Intel Vulkan driver. Without (a) or (b) nothing can draw, so any failure there cancels the prop changes.
 gbos_gpu_enable() {
   V=${NEWROOT:-/new}/vendor
-  gbos_gpu_bind "gralloc (libminigbm_gralloc, amdgpu backend)" libminigbm_gralloc.amdgpu.so $V/lib64/libminigbm_gralloc.so $GBOS_GRALLOC_SHA || GPU_SW=0
-  gbos_gpu_bind "libgbm (amdgpu backend)" libgbm.amdgpu.so $V/lib64/libgbm.so $GBOS_LIBGBM_SHA
   # RADV or hasvk (Mesa, real GPU; see gbos_gpu_vulkan) when chosen and bindable; otherwise SwiftShader. GPU_VK says which one draws
   # (the CPU stays on Google's power default unless it is SwiftShader; only SwiftShader counts as software rendering for the UI:
   # ro.gbos.software_rendering below, optimize.sh turns the animations off only then; issue 53). GPU_VULKAN in gbos.cfg: auto
@@ -713,6 +744,81 @@ gbos_gpu_enable() {
   if [ -z "$GPU_VK" ]; then
     gbos_gpu_bind "Vulkan driver (SwiftShader, CPU)" vulkan.swiftshader.so $V/lib64/hw/vulkan.intel.so "$GBOS_VKINTEL_SHA" && GPU_VK=swiftshader || GPU_SW=0
   fi
+  # Gralloc selection: Intel Gen <= 8 and default AMD use libminigbm_gralloc.amdgpu.so (XB24). On AMD RADV:
+  # - AMD_TILING=1 binds the GFX9 64K_S_X backend plugin over unused Intel /vendor/lib64/libigdgmm_android.so + tiled gralloc (native AB24).
+  # - AMD_HW_OVERLAYS=1 prefers libminigbm_gralloc.amdgpu.ab24.so (native AB24 so DCN 2.1 hardware overlays blend per-pixel alpha).
+  # Either falls back cleanly to libminigbm_gralloc.amdgpu.so if files are missing or a bind fails.
+  _gralloc_bound=0
+  GBOS_AMD_TILING_ACTIVE=0
+  if [ "${AMD_TILING:-0}" = 1 ] && [ "${GPU_VK:-}" = radv ] && \
+     [ -f "$G/patched/libminigbm_gralloc.amdgpu.tiled.so" ] && [ -f "$G/patched/libminigbm_amdgpu_backend.so" ]; then
+    if gbos_gpu_bind "gralloc AMD GFX9 backend plugin (over libigdgmm_android.so)" libminigbm_amdgpu_backend.so $V/lib64/libigdgmm_android.so "$GBOS_IGDGMM_SHA" && \
+       gbos_gpu_bind "gralloc (libminigbm_gralloc, amdgpu GFX9 tiled + AB24)" libminigbm_gralloc.amdgpu.tiled.so $V/lib64/libminigbm_gralloc.so "$GBOS_GRALLOC_SHA"; then
+      _gralloc_bound=1
+      GBOS_AMD_TILING_ACTIVE=1
+    fi
+  fi
+  if [ "$_gralloc_bound" = 0 ] && [ "${AMD_HW_OVERLAYS:-0}" = 1 ] && [ "${GPU_VK:-}" = radv ] && \
+     [ -f "$G/patched/libminigbm_gralloc.amdgpu.ab24.so" ]; then
+    gbos_gpu_bind "gralloc (libminigbm_gralloc, amdgpu native AB24)" libminigbm_gralloc.amdgpu.ab24.so $V/lib64/libminigbm_gralloc.so "$GBOS_GRALLOC_SHA" && _gralloc_bound=1
+  fi
+  if [ "$_gralloc_bound" = 0 ]; then
+    gbos_gpu_bind "gralloc (libminigbm_gralloc, amdgpu backend)" libminigbm_gralloc.amdgpu.so $V/lib64/libminigbm_gralloc.so "$GBOS_GRALLOC_SHA" || GPU_SW=0
+  fi
+  gbos_gpu_bind "libgbm (amdgpu backend)" libgbm.amdgpu.so $V/lib64/libgbm.so "$GBOS_LIBGBM_SHA"
+  GBOS_HWC3_HDR_ACTIVE=0
+  GBOS_AMD_OVERLAYS_ACTIVE=0
+  if [ "${GPU_VK:-}" = radv ] && { [ "${HDR_DISPLAY:-0}" = 1 ] || [ "${AMD_HW_OVERLAYS:-0}" = 1 ]; }; then
+    if gbos_gpu_bind "HWC3 HDR + overlay guards (hwc3-service.drm.hdr)" hwc3-service.drm.hdr $V/bin/hw/android.hardware.composer.hwc3-service.drm "$GBOS_HWC3_SHA"; then
+      # Bind-mounted binary from the stick inherits vfat SELinux label, which has no
+      # init->hal_graphics_composer_default domain transition; init refuses to start
+      # vendor.hwcomposer-3 without an explicit seclabel (even in permissive mode).
+      _hwcrc=$V/etc/init/hwc3-drm.rc
+      _hwcrc_ok=1
+      if [ -f "$_hwcrc" ]; then
+        { cat "$_hwcrc"; printf '    seclabel u:r:hal_graphics_composer_default:s0\n'; } > /tmp/hwc3-drm.rc
+        chmod 0644 /tmp/hwc3-drm.rc
+        if mount --bind /tmp/hwc3-drm.rc "$_hwcrc"; then
+          log "hook: software rendering: hwc3-drm.rc overridden (seclabel u:r:hal_graphics_composer_default:s0)"
+        else
+          log "hook: software rendering: hwc3-drm.rc bind FAILED (unmounting patched HWC3 so stock composer starts)"
+          umount "$V/bin/hw/android.hardware.composer.hwc3-service.drm" 2>/dev/null || true
+          _hwcrc_ok=0
+        fi
+      fi
+      if [ "$_hwcrc_ok" = 1 ]; then
+        [ "${HDR_DISPLAY:-0}" = 1 ] && GBOS_HWC3_HDR_ACTIVE=1
+        [ "${AMD_HW_OVERLAYS:-0}" = 1 ] && GBOS_AMD_OVERLAYS_ACTIVE=1
+      fi
+    fi
+  fi
+  GBOS_AMD_VAAPI_ACTIVE=0
+  if [ "${AMD_VAAPI:-0}" = 1 ] && [ "${GPU_VK:-}" = radv ]; then
+    if gbos_gpu_bind "VA-API (radeonsi over iHD_drv_video.so)" radeonsi_drv_video.so $V/lib64/iHD_drv_video.so "$GBOS_IHD_SHA"; then
+      _c2rc=$V/etc/init/android.hardware.media.c2-cros-codecs-service.rc
+      if [ -f "$_c2rc" ]; then
+        { cat "$_c2rc"; printf '    setenv LIBVA_DRIVER_NAME iHD\n    setenv AMD_DEBUG novideotiling\n'; } > /tmp/c2-cros-codecs-service.rc
+        chmod 0644 /tmp/c2-cros-codecs-service.rc
+        mount --bind /tmp/c2-cros-codecs-service.rc "$_c2rc" \
+          && { GBOS_AMD_VAAPI_ACTIVE=1; log "hook: software rendering: c2-cros-codecs-service.rc overridden (LIBVA_DRIVER_NAME=iHD AMD_DEBUG=novideotiling)"; } \
+          || log "hook: software rendering: c2-cros-codecs-service.rc bind FAILED"
+      fi
+      _c2sp=$V/etc/seccomp_policy/android.hardware.media.c2-cros-codecs-seccomp_policy
+      if [ "$GBOS_AMD_VAAPI_ACTIVE" = 1 ] && [ -f "$_c2sp" ]; then
+        {
+          cat "$_c2sp"
+          for _sc in sched_setscheduler sched_getscheduler sched_setaffinity sched_getaffinity \
+                     sched_getparam sched_setparam setpriority getpriority sysinfo uname kcmp statx; do
+            grep -q "^${_sc}:" "$_c2sp" || printf '%s: 1\n' "$_sc"
+          done
+        } > /tmp/c2-cros-codecs-seccomp_policy
+        chmod 0644 /tmp/c2-cros-codecs-seccomp_policy
+        mount --bind /tmp/c2-cros-codecs-seccomp_policy "$_c2sp" \
+          && log "hook: software rendering: c2-cros-codecs-seccomp_policy overridden (+radeonsi syscalls)" \
+          || log "hook: software rendering: c2-cros-codecs-seccomp_policy bind FAILED"
+      fi
+    fi
+  fi
 }
 # --- end software rendering ---
 
@@ -722,8 +828,8 @@ gbos_gpu_decide ${GPU_WAIT:-25}
 # CPU governor/EPP after boot (gbos_cpu_power in optimize.sh, CPURC below): "performance" only when the CPU draws every frame or
 # CPU_PERFORMANCE=1 in gbos.cfg; otherwise Google's powertool default. ro.gbos.cpu_performance=1 (vendor build.prop) tells optimize.sh.
 CPUPERF=0
-# (hasvk: the Intel GPU draws, so Google's default stays)
-if { [ "$GPU_SW" = 1 ] && [ "${GPU_VK:-}" != hasvk ]; } || [ "${CPU_PERFORMANCE:-0}" = 1 ]; then CPUPERF=1; fi
+# (hasvk: the Intel GPU draws, so Google's default stays; RADV_CPU_BALANCED=1 opts into balanced amd-pstate-epp on RADV)
+if { [ "$GPU_SW" = 1 ] && [ "${GPU_VK:-}" != hasvk ] && ! { [ "${GPU_VK:-}" = radv ] && [ "${RADV_CPU_BALANCED:-0}" = 1 ]; }; } || [ "${CPU_PERFORMANCE:-0}" = 1 ]; then CPUPERF=1; fi
 log "hook: CPU after boot: $([ $CPUPERF = 1 ] && echo "performance (software rendering=${GPU_SW:-0}, CPU_PERFORMANCE=${CPU_PERFORMANCE:-0})" || echo "Google's powertool default")"
 
 # Set up DRM device nodes cleanly before switch_root
@@ -758,6 +864,45 @@ gbos_drm_setup() {
   chmod 0666 /dev/dri/* 2>/dev/null || true
 }
 gbos_drm_setup
+
+# Opt-in AMD GPU DPM power profile (AMD_GPU_PROFILE in gbos.cfg; empty = kernel auto default).
+# vr (4) = low-latency SMU ramp for responsive 90/120 Hz desktop UI while still idling down.
+gbos_amd_gpu_profile() {
+  [ "${GPU_VK:-}" = radv ] && [ -n "${AMD_GPU_PROFILE:-}" ] || return 0
+  _gp_dev=
+  for _c in /sys/class/drm/card[0-9]*; do
+    case ${_c##*/} in card*-*) continue;; esac
+    [ -e "$_c/device/driver" ] || continue
+    _drv=$(readlink "$_c/device/driver" 2>/dev/null); _drv=${_drv##*/}
+    [ "$_drv" = amdgpu ] && { _gp_dev="$_c/device"; break; }
+  done
+  [ -n "$_gp_dev" ] || { log "hook: amdgpu DPM profile: no amdgpu device found"; return 0; }
+  _gp_lvl="$_gp_dev/power_dpm_force_performance_level"
+  _gp_mode="$_gp_dev/pp_power_profile_mode"
+  [ -w "$_gp_lvl" ] || { log "hook: amdgpu DPM profile: $_gp_lvl not writable"; return 0; }
+  case "$AMD_GPU_PROFILE" in
+    vr)      _gp_l=manual; _gp_m=4;;
+    3d)      _gp_l=manual; _gp_m=1;;
+    compute) _gp_l=manual; _gp_m=5;;
+    high)    _gp_l=high;   _gp_m=;;
+    auto)    _gp_l=auto;   _gp_m=;;
+    *) log "hook: amdgpu DPM profile: unknown AMD_GPU_PROFILE=$AMD_GPU_PROFILE (use vr|3d|compute|high|auto)"; return 0;;
+  esac
+  if ! echo "$_gp_l" > "$_gp_lvl" 2>/dev/null; then
+    log "hook: amdgpu DPM profile: failed writing $_gp_l to $_gp_lvl"
+    return 0
+  fi
+  if [ -n "$_gp_m" ]; then
+    if [ -w "$_gp_mode" ] && echo "$_gp_m" > "$_gp_mode" 2>/dev/null; then
+      log "hook: amdgpu DPM profile: $AMD_GPU_PROFILE (level=$_gp_l mode=$_gp_m)"
+    else
+      log "hook: amdgpu DPM profile: $AMD_GPU_PROFILE (level=$_gp_l; mode=$_gp_m failed)"
+    fi
+  else
+    log "hook: amdgpu DPM profile: $AMD_GPU_PROFILE (level=$_gp_l)"
+  fi
+}
+gbos_amd_gpu_profile
 
 # Full CPU speed while Android boots, on every machine. Only for the boot: at boot_completed gbos.rc hands the CPUs back to Google's
 # powertool (optimize.sh cpu balanced, see gbos_cpu_power there), except in software rendering or with CPU_PERFORMANCE=1 in gbos.cfg.
@@ -1076,6 +1221,55 @@ on property:sys.boot_completed=1
     exec_background - root root -- /system/bin/settings put global wifi_scan_always_enabled 0"
 }
 
+# Opt-in MediaTek MT7921 tuning (MT7921_WIFI_TUNING=1 in gbos.cfg): disable Google's forced roaming
+# and periodic bgscan in wpa_supplicant configs, apply WIFI_COUNTRY via iw reg set, keep 802.11 power
+# save off, and ensure Wi-Fi is enabled when entering the desktop session (User 10).
+gbos_mt7921_wifi_tuning() {
+  _mw_root=${NEWROOT:-/new}
+  _mw_pm=${GBOS_PROC_MODULES:-/proc/modules}
+  _mw_tmp=${GBOS_TMP:-/tmp}
+  GBOS_MT7921_WIFI_RC=
+  [ "${MT7921_WIFI_TUNING:-0}" = 1 ] || return 0
+  grep -q '^mt7921e ' "$_mw_pm" 2>/dev/null || return 0
+  _mw_conf=$_mw_root/vendor/etc/wifi/wpa_supplicant.conf
+  if [ -f "$_mw_conf" ]; then
+    sed -e 's/^android_force_roaming_enabled=1$/android_force_roaming_enabled=0/' \
+        -e 's/^bgscan_enabled=1$/bgscan_enabled=0/' "$_mw_conf" > "$_mw_tmp/wpa_supplicant.mt7921.conf" \
+      && mount --bind "$_mw_tmp/wpa_supplicant.mt7921.conf" "$_mw_conf" \
+      && log "hook: mt7921e: disabled forced roaming and bgscan in wpa_supplicant.conf"
+  fi
+  _mw_ovl=$_mw_root/vendor/etc/wifi/wpa_supplicant_overlay.conf
+  if [ -f "$_mw_ovl" ]; then
+    grep -v '^bgscan=' "$_mw_ovl" > "$_mw_tmp/wpa_supplicant_overlay.mt7921.conf" \
+      && mount --bind "$_mw_tmp/wpa_supplicant_overlay.mt7921.conf" "$_mw_ovl" \
+      && log "hook: mt7921e: removed bgscan from wpa_supplicant_overlay.conf"
+  fi
+  _mw_reg=
+  case "${WIFI_COUNTRY:-}" in
+    [A-Z][A-Z]) _mw_reg="/vendor/bin/iw reg set $WIFI_COUNTRY; " ;;
+  esac
+  _mw_cmd="/system/bin/sh -c \"${_mw_reg}/vendor/bin/iw dev wlan0 set power_save off 2>/dev/null; while true; do sleep 15; /vendor/bin/iw dev wlan0 get power_save 2>/dev/null | grep -q 'Power save: on' && /vendor/bin/iw dev wlan0 set power_save off 2>/dev/null; done\""
+  GBOS_MT7921_WIFI_RC="service gbos_mt7921_ps $_mw_cmd
+    user root
+    group root net_admin
+    seclabel u:r:shell:s0
+    disabled
+
+on property:init.svc.wpa_supplicant=running
+    start gbos_mt7921_ps
+
+on property:init.svc.wpa_supplicant_mainline=running
+    start gbos_mt7921_ps
+
+on property:sys.boot_completed=1
+    exec_background - root root -- /system/bin/cmd wifi set-wifi-enabled enabled
+    exec_background - root root -- /system/bin/settings put global wifi_scan_always_enabled 0
+
+on property:sys.user.10.ce_available=true
+    exec_background - root root -- /system/bin/cmd wifi set-wifi-enabled enabled"
+  log "hook: mt7921e: Wi-Fi tuning service queued (MT7921_WIFI_TUNING=1)"
+}
+
 # Bundled third-party APKs (gbos/apps/*.apk, usb/apps_install.sh): install them with pm at boot_completed when the
 # folder holds any apk. Root init service (explicit seclabel; init refuses a service without one), oneshot/disabled,
 # started from the on property:sys.boot_completed=1 block below. No "$" in these .rc lines (init reads it as a property).
@@ -1253,36 +1447,33 @@ fi
   fi
   IDCRC=
   if [ "${TOUCHPAD_FLICK:-1}" != 0 ]; then
+    _tp_any=0
     for tp in $(gbos_touchpads); do
       IDCN=Vendor_${tp%:*}_Product_${tp#*:}.idc
       printf 'device.internal = 1\ntouch.deviceType = touchPad\ngestureProp.Drumroll_Suppression_Enable = 0\ngestureProp.Change_Timeout = 0.02\n' > $L/$IDCN \
-        && IDCRC="$IDCRC
-    copy /postinstall/gbos/logs/boot-$N/$IDCN /data/system/devices/idc/$IDCN
-    chown system system /data/system/devices/idc/$IDCN
-    chmod 0644 /data/system/devices/idc/$IDCN" && log "hook: touchpad $tp: IDC with Change_Timeout=0.02 queued"
+        && _tp_any=1 && log "hook: touchpad $tp: IDC with Change_Timeout=0.02 queued (via gbos_touchpad_idc)"
     done
     if [ -f $G/surface/Vendor_045e_Product_0c9f.idc ]; then
-      IDCRC="$IDCRC
-    copy /postinstall/gbos/surface/Vendor_045e_Product_0c9f.idc /data/system/devices/idc/Vendor_045e_Product_0c9f.idc
-    chown system system /data/system/devices/idc/Vendor_045e_Product_0c9f.idc
-    chmod 0644 /data/system/devices/idc/Vendor_045e_Product_0c9f.idc" && log "hook: Surface precision touchpad IDC queued"
+      _tp_any=1
+      log "hook: Surface precision touchpad IDC queued (via gbos_touchpad_idc)"
     fi
-    [ -n "$IDCRC" ] && IDCRC="    mkdir /data/system 0775 system system
+    [ "$_tp_any" = 1 ] && IDCRC="    mkdir /data/system 0775 system system
     mkdir /data/system/devices 0775 system system
-    mkdir /data/system/devices/idc 0775 system system$IDCRC"
+    mkdir /data/system/devices/idc 0775 system system
+    start gbos_touchpad_idc"
   fi
   # Google's power HAL (libperfmgr) writes the GPU interrupt's CPU affinity through /dev/power/irq-by-name/xe, a link that
-  # vendor's set_power_symlinks makes only for the xe driver. On i915 every write failed (1,374 "Failed to write to node" in
-  # boot-5's logcat, 2026-11-22) and the media-playback IRQ hint never applied. Point the same name at i915's interrupt; the IRQ
+  # vendor's set_power_symlinks makes only for the xe driver. On i915/amdgpu every write failed (1,374 "Failed to write to node" in
+  # boot-5's logcat, 2026-11-22) and the media-playback IRQ hint never applied. Point the same name at i915/amdgpu's interrupt; the IRQ
   # number is the same kernel's after switch_root, so it is resolved here and the .rc line needs no shell.
   GBOS_GPU_IRQ_LINK=
   if [ "${GPU_IRQ_LINK:-1}" = 1 ] && ! ls -d ${GBOS_PROC_IRQ:-/proc/irq}/*/xe >/dev/null 2>&1; then
-    for _gi in ${GBOS_PROC_IRQ:-/proc/irq}/*/i915; do
-      [ -e "$_gi" ] || break
-      _gi=${_gi%/i915}; _gi=/proc/irq/${_gi##*/}
+    for _gi in ${GBOS_PROC_IRQ:-/proc/irq}/*/i915 ${GBOS_PROC_IRQ:-/proc/irq}/*/amdgpu; do
+      [ -e "$_gi" ] || continue
+      _gdrv=${_gi##*/}; _gi=${_gi%/*}; _gi=/proc/irq/${_gi##*/}
       GBOS_GPU_IRQ_LINK="on property:init.svc.vendor.set_power_symlinks=stopped
     symlink $_gi /dev/power/irq-by-name/xe"
-      log "hook: power HAL: /dev/power/irq-by-name/xe -> $_gi (i915's interrupt; vendor only links xe)"
+      log "hook: power HAL: /dev/power/irq-by-name/xe -> $_gi ($_gdrv interrupt; vendor only links xe)"
       break
     done
   fi
@@ -1327,6 +1518,7 @@ fi
   gbos_sysupdate_rc
   gbos_thermal_hal_select
   gbos_ath11k_wifi_tuning
+  gbos_mt7921_wifi_tuning
   gbos_apps_rc
   FPRC=
   if [ "${FINGERPRINT:-1}" != 0 ]; then
@@ -1638,7 +1830,7 @@ service gbos_wmsize /system/bin/wm size $WMSIZE
 # CPU power and temperature, 90 s after boot: cpufreq driver/governor/EPP per policy (gbos_cpu_power in optimize.sh, then Google's
 # powertool), the thermal zones and their temperatures (millidegrees C), the gbos-cpu kernel log lines, the thermal/power properties
 # and what Android's thermal HAL reports. No shell variables here: init reads $ in an .rc line as a property.
-service gbos_powerdiag /system/bin/sh -c "sleep 90; ( grep . /sys/devices/system/cpu/intel_pstate/status /sys/devices/system/cpu/intel_pstate/no_turbo /sys/devices/system/cpu/cpufreq/policy*/scaling_driver /sys/devices/system/cpu/cpufreq/policy*/scaling_governor /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq /sys/class/thermal/thermal_zone*/type /sys/class/thermal/thermal_zone*/temp; dmesg | grep -E 'gbos-cpu|x86_pkg_temp'; getprop | grep -E 'thermal|powertool|powerhal|gbos'; dumpsys thermalservice ) > /postinstall/gbos/logs/boot-$N/power.txt 2>&1"
+service gbos_powerdiag /system/bin/sh -c "sleep 90; ( grep . /sys/devices/system/cpu/intel_pstate/status /sys/devices/system/cpu/intel_pstate/no_turbo /sys/devices/system/cpu/cpufreq/policy*/scaling_driver /sys/devices/system/cpu/cpufreq/policy*/scaling_governor /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq /sys/class/thermal/thermal_zone*/type /sys/class/thermal/thermal_zone*/temp; echo === AMDGPU DPM ===; grep . /sys/class/drm/card*/device/power_dpm_force_performance_level /sys/class/drm/card*/device/pp_dpm_sclk /sys/class/drm/card*/device/pp_power_profile_mode; echo === DISPLAY MODE ===; dumpsys display | grep -E 'mActiveMode|renderFrameRate|mDisplayInfo' | head -n 10; echo === WIFI ===; /vendor/bin/iw reg get 2>/dev/null | head -n 12; /vendor/bin/iw dev wlan0 get power_save 2>/dev/null; /vendor/bin/iw dev wlan0 link 2>/dev/null; cmd wifi status 2>/dev/null | head -n 15; dmesg | grep -E 'gbos-cpu|x86_pkg_temp|amdgpu DPM'; getprop | grep -E 'thermal|powertool|powerhal|gbos'; dumpsys thermalservice ) > /postinstall/gbos/logs/boot-$N/power.txt 2>&1"
     user root
     group root
     seclabel u:r:shell:s0
@@ -1663,6 +1855,13 @@ service gbos_iptsd /system/bin/sh /postinstall/gbos/surface/iptsd-run.sh $N
 # The IPTSD uinput device uses the source HID vendor/product (1B96:0979). Create its
 # Android IDC at post-fs-data, before InputReader enumerates the virtual direct-touch device.
 service gbos_surface_laptop1_touch_idc /system/bin/sh -c "mkdir -p /data/system/devices/idc && echo 'device.internal = 1' > /data/system/devices/idc/Vendor_1b96_Product_0979.idc && echo 'touch.deviceType = touchScreen' >> /data/system/devices/idc/Vendor_1b96_Product_0979.idc && echo 'touch.orientationAware = 1' >> /data/system/devices/idc/Vendor_1b96_Product_0979.idc && chown system:system /data/system/devices/idc/Vendor_1b96_Product_0979.idc && chmod 0644 /data/system/devices/idc/Vendor_1b96_Product_0979.idc"
+    user root
+    group root
+    seclabel u:r:shell:s0
+    oneshot
+    disabled
+
+service gbos_touchpad_idc /system/bin/sh -c "mkdir -p /data/system/devices/idc && cp /postinstall/gbos/logs/boot-$N/Vendor_*.idc /data/system/devices/idc/ 2>/dev/null; cp /postinstall/gbos/surface/Vendor_045e_Product_0c9f.idc /data/system/devices/idc/ 2>/dev/null; chown -R system:system /data/system/devices/idc && chmod 0644 /data/system/devices/idc/*.idc 2>/dev/null || true"
     user root
     group root
     seclabel u:r:shell:s0
@@ -1732,6 +1931,7 @@ $GBOS_THERMAL_HAL_RC
 $FPRC
 
 $GBOS_ATH11K_PS_RC
+$GBOS_MT7921_WIFI_RC
 
 # Trusty security VM (KeyMint/Gatekeeper TEE) as a plain KVM VM: no pKVM on this laptop.
 # vendor/build.prop's protected_vm.supported=1 is hidden (see below), so the launcher falls back
@@ -1864,16 +2064,39 @@ if [ "$DEVICE_SERIAL" = "auto" ]; then
 fi
 DROP='^ro.boot.hypervisor.protected_vm.supported=|^ro.surface_flinger.has_wide_color_display=|^ro.surface_flinger.has_HDR_display='
 [ "$GPU_SW" = 1 ] && DROP="$DROP|^ro.surface_flinger.supports_background_blur=|^persist.sys.sf.disable_blurs=|^ro.launcher.blur.appLaunch=|^ro.vendor.hwc.use_overlay_planes=|^vendor.hwc.drm.use_overlay_planes=|^vendor.hwc.drm.scale_with_gpu=|^vendor.hwc.drm.enable_color_pipeline=|^ro.hwui.use_vulkan=|^ro.surface_flinger.default_composition_pixel_format=|^debug.renderengine.backend=|^debug.renderengine.graphite=|^debug.renderengine.graphite_desktop_optin=|^debug.renderengine.vulkan=|^ro.hwui.render_ahead=|^ro.surface_flinger.max_frame_buffer_acquired_buffers=|^debug.sf.enable_gl_backpressure="   # blur on the CPU is far too slow
+if [ "${GBOS_HWC3_HDR_ACTIVE:-0}" = 1 ]; then
+  DROP="$DROP|^ro.surface_flinger.use_color_management=|^ro.surface_flinger.wcg_composition_pixel_format=|^vendor.hwc.use_log_gamma_lut=|^vendor.hwc.drm.persistent_hdr="
+  [ "${HDR_DYNAMIC_COLORSPACE:-0}" = 1 ] && DROP="$DROP|^vendor.hwc.drm.force_color_mode="
+fi
+if [ "${GBOS_HWC3_HDR_ACTIVE:-0}" = 0 ] && [ "${GBOS_AMD_OVERLAYS_ACTIVE:-0}" = 1 ]; then
+  DROP="$DROP|^vendor.hwc.drm.force_color_mode="
+fi
 # drm_hwcomposer logs at VERBOSE on every frame on i915 ("Missing optional LOG_GAMMA_LUT property, falling back to
 # GAMMA_LUT": 5,745 lines in two minutes on the Latitude 7320, the largest logcat source). WARN keeps its real warnings,
 # which is what debugging the colour pipeline needs; DRMHWC_VERBOSE=1 in gbos.cfg keeps the vendor level.
 [ "${DRMHWC_VERBOSE:-0}" != 1 ] && DROP="$DROP|^log.tag.drmhwc=|^persist.log.tag.drmhwc="
 [ -n "$DENSITY" ] && DROP="$DROP|^ro.sf.lcd_density="
 [ -n "$DEVICE_MODEL" ] && DROP="$DROP|^ro.product.model=|^ro.product.vendor.model=|^ro.product.marketname=|^ro.product.vendor.marketname="
-[ -n "$DEVICE_SERIAL" ] && DROP="$DROP|^ro.serialno=|^ro.boot.serialno="
+[ -n "${DEVICE_SERIAL:-}" ] && DROP="$DROP|^ro.serialno=|^ro.boot.serialno="
+case "${MEDIA_VOL_STEPS:-}" in ''|*[!0-9]*|0) _gbos_vol_steps=;; *) _gbos_vol_steps=$MEDIA_VOL_STEPS;; esac
+[ -n "$_gbos_vol_steps" ] && DROP="$DROP|^ro.config.media_vol_steps=|^ro.config.system_vol_steps=|^ro.config.vc_call_vol_steps="
+[ "${PERF_TUNING:-0}" = 1 ] && DROP="$DROP|^ro\.hwui\.texture_cache_size=|^ro\.hwui\.layer_cache_size=|^ro\.hwui\.path_cache_size=|^ro\.hwui\.r_buffer_cache_size=|^ro\.hwui\.gradient_cache_size=|^ro\.hwui\.drop_shadow_cache_size=|^dalvik\.vm\.dex2oat-threads=|^dalvik\.vm\.boot-dex2oat-threads=|^dalvik\.vm\.image-dex2oat-threads=|^dalvik\.vm\.background-dex2oat-threads="
 { grep -v -E "$DROP" /new/vendor/build.prop
-  echo "ro.surface_flinger.has_wide_color_display=false"
-  echo "ro.surface_flinger.has_HDR_display=false"
+  if [ "${GBOS_HWC3_HDR_ACTIVE:-0}" = 1 ]; then
+    echo "ro.surface_flinger.has_wide_color_display=true"
+    echo "ro.surface_flinger.has_HDR_display=true"
+    echo "ro.surface_flinger.use_color_management=true"
+    echo "ro.surface_flinger.wcg_composition_pixel_format=43"
+    echo "vendor.hwc.use_log_gamma_lut=false"
+    if [ "${HDR_PERSISTENT:-0}" = 1 ]; then
+      echo "vendor.hwc.drm.persistent_hdr=true"
+    else
+      echo "vendor.hwc.drm.persistent_hdr=false"
+    fi
+  else
+    echo "ro.surface_flinger.has_wide_color_display=false"
+    echo "ro.surface_flinger.has_HDR_display=false"
+  fi
   if [ "${DRMHWC_VERBOSE:-0}" != 1 ]; then
     echo "log.tag.drmhwc=WARN"
     echo "persist.log.tag.drmhwc=WARN"
@@ -1891,7 +2114,7 @@ DROP='^ro.boot.hypervisor.protected_vm.supported=|^ro.surface_flinger.has_wide_c
     # Read by optimize.sh: animations and window blur are only switched off while the CPU composites (hardware GPUs keep Google's defaults).
     # Not with RADV: GPU_SW=1 also covers amdgpu with a hardware Vulkan driver (gralloc, HWC props), and setting this there zeroed the
     # animation scales on every boot (issue 53, Ryzen AI 7 350 / Radeon 860M).
-    case "$GPU_VK" in radv|hasvk) ;; *) echo "ro.gbos.software_rendering=1";; esac
+    case "${GPU_VK:-}" in radv|hasvk) ;; *) echo "ro.gbos.software_rendering=1";; esac
     echo "persist.sys.sf.disable_blurs=1"
     echo "ro.launcher.blur.appLaunch=0"
     # Hardware cursor & overlay planes:
@@ -1904,9 +2127,13 @@ DROP='^ro.boot.hypervisor.protected_vm.supported=|^ro.surface_flinger.has_wide_c
     if gbos_gpu_cards 2>/dev/null | grep -qE " (i915|xe)$"; then
       is_intel_drm=1
     fi
-    if [ "$is_intel_drm" = 1 ]; then
+    if [ "${GBOS_AMD_OVERLAYS_ACTIVE:-0}" = 1 ]; then
+      echo "ro.vendor.hwc.use_overlay_planes=true"
+      echo "vendor.hwc.drm.scale_with_gpu=0"
+    elif [ "$is_intel_drm" = 1 ] || [ "${GPU_VK:-}" = radv ]; then
       echo "ro.vendor.hwc.use_overlay_planes=true"
       echo "vendor.hwc.drm.use_overlay_planes=0"
+      echo "vendor.hwc.drm.scale_with_gpu=1"
     else
       echo "ro.vendor.hwc.use_overlay_planes=false"
       echo "vendor.hwc.drm.use_overlay_planes=0"
@@ -1917,29 +2144,49 @@ DROP='^ro.boot.hypervisor.protected_vm.supported=|^ro.surface_flinger.has_wide_c
     # "Primary plane for CRTC not found", "No pipelines available. Creating null-display for headless mode": SurfaceFlinger draws into
     # nothing, black screen). amdgpu's planes (kernel 6.18) have none. Seen on a Ryzen 3 3350U, logcat boot-6.
     echo "vendor.hwc.drm.enable_color_pipeline=false"
-    # Apps (HWUI) otherwise draw with Vulkan directly and abort at start-up on a driver with one queue per family:
-    # "Assertion failed: queueProps[i].queueFamilyProperties.queueCount < kRequestedQueueCount" (SIGABRT in RenderThread of setupwizard,
-    # systemui, launcher, 300+ times; SwiftShader reports queueCount=1, RADV too). OpenGL ES through ANGLE (-> the same Vulkan driver) is
-    # what SurfaceFlinger already uses successfully here. Seen on the Ryzen 3 3350U, second logs.
-    echo "ro.hwui.use_vulkan=false"
+    # Apps (HWUI) and SurfaceFlinger RenderEngine:
+    # Default: GLES via ANGLE (ro.hwui.use_vulkan=false, debug.renderengine.backend=skiaglthreaded) for SwiftShader and 1-queue drivers.
+    # Opt-in RADV_VULKAN_UI=1 on AMD RADV (built with queueCount=2 in tools/radv-android/patch_mesa.py): native Vulkan HWUI + SkiaVK
+    # Ganesh (skiavkthreaded; Graphite stays disabled to avoid runtime pipeline compile stalls).
+    if [ "${RADV_VULKAN_UI:-0}" = 1 ] && [ "${GPU_VK:-}" = radv ]; then
+      echo "ro.hwui.use_vulkan=true"
+    else
+      echo "ro.hwui.use_vulkan=false"
+    fi
     # Default composition pixel format: PixelFormat::RGBX_8888 (2). Intel Gen <= 8 (Broadwell, Haswell, Ivybridge)
     # primary display planes do NOT support DRM_FORMAT_ABGR8888 (AB24 / HAL_PIXEL_FORMAT_RGBA_8888), which causes
     # drmModeAddFB2 to fail with -EINVAL (-22), producing "drmhwc: could not create drm fb -22" and "SurfaceFlinger:
     # present failed for display: BAD_DISPLAY (2)" on every frame. RGBX_8888 maps to DRM_FORMAT_XBGR8888 (XB24),
     # which is natively supported on all Intel display generations, AMD, and CPU rendering.
-    echo "ro.surface_flinger.default_composition_pixel_format=2"
-    # RenderEngine Skia backend:
-    # Google defaults to Graphite over Vulkan on desktop (debug.renderengine.graphite_desktop_optin=true).
-    # Graphite compiles Vulkan pipelines asynchronously at runtime, which saturates SwiftShader on CPU.
-    # Fall back to Ganesh (SkiaGL) via ANGLE: much lighter and 3-5x faster on 2-core / 4-thread CPUs.
-    echo "debug.renderengine.backend=skiaglthreaded"
-    echo "debug.renderengine.graphite=false"
-    echo "debug.renderengine.graphite_desktop_optin=false"
-    echo "debug.renderengine.vulkan=false"
-    # Reduce frame queue latency: render immediately without 2-frame buffering
-    echo "ro.hwui.render_ahead=0"
-    echo "ro.surface_flinger.max_frame_buffer_acquired_buffers=2"
-    echo "debug.sf.enable_gl_backpressure=0"
+    # Skipped when HDR_DISPLAY=1 on AMD+RADV so SurfaceFlinger can freely pick 10-bit (RGBA_1010102) / FP16 targets.
+    if [ "${GBOS_HWC3_HDR_ACTIVE:-0}" != 1 ]; then
+      echo "ro.surface_flinger.default_composition_pixel_format=2"
+    fi
+    if [ "${RADV_VULKAN_UI:-0}" = 1 ] && [ "${GPU_VK:-}" = radv ]; then
+      echo "debug.renderengine.backend=skiavkthreaded"
+      echo "debug.renderengine.graphite=false"
+      echo "debug.renderengine.graphite_desktop_optin=false"
+      echo "debug.renderengine.vulkan=true"
+    else
+      # Google defaults to Graphite over Vulkan on desktop (debug.renderengine.graphite_desktop_optin=true).
+      # Graphite compiles Vulkan pipelines asynchronously at runtime, which saturates SwiftShader on CPU.
+      # Fall back to Ganesh (SkiaGL) via ANGLE: much lighter and 3-5x faster on 2-core / 4-thread CPUs.
+      echo "debug.renderengine.backend=skiaglthreaded"
+      echo "debug.renderengine.graphite=false"
+      echo "debug.renderengine.graphite_desktop_optin=false"
+      echo "debug.renderengine.vulkan=false"
+    fi
+    if [ "${RADV_VULKAN_UI:-0}" = 1 ] && [ "${GPU_VK:-}" = radv ]; then
+      # Hardware Vulkan UI on AMD RADV: triple-buffering + render-ahead + GPU backpressure for smooth 90/120 Hz pacing
+      echo "ro.hwui.render_ahead=1"
+      echo "ro.surface_flinger.max_frame_buffer_acquired_buffers=3"
+      echo "debug.sf.enable_gl_backpressure=1"
+    else
+      # Reduce frame queue latency: render immediately without 2-frame buffering (SwiftShader / GLES)
+      echo "ro.hwui.render_ahead=0"
+      echo "ro.surface_flinger.max_frame_buffer_acquired_buffers=2"
+      echo "debug.sf.enable_gl_backpressure=0"
+    fi
     echo "debug.sf.rounded_corner_opaque_optimization=true"
   fi
   if [ -n "$DENSITY" ]; then echo "ro.sf.lcd_density=$DENSITY"; fi
@@ -1949,15 +2196,36 @@ DROP='^ro.boot.hypervisor.protected_vm.supported=|^ro.surface_flinger.has_wide_c
     echo "ro.product.marketname=$DEVICE_MODEL"
     echo "ro.product.vendor.marketname=$DEVICE_MODEL"
   fi
-  if [ -n "$DEVICE_SERIAL" ]; then
+  if [ -n "${DEVICE_SERIAL:-}" ]; then
     echo "ro.serialno=$DEVICE_SERIAL"
     echo "ro.boot.serialno=$DEVICE_SERIAL"
+  fi
+  if [ -n "$_gbos_vol_steps" ]; then
+    echo "ro.config.media_vol_steps=$_gbos_vol_steps"
+    echo "ro.config.system_vol_steps=${SYSTEM_VOL_STEPS:-20}"
+    echo "ro.config.vc_call_vol_steps=${CALL_VOL_STEPS:-10}"
+  fi
+  if [ "${PERF_TUNING:-0}" = 1 ]; then
+    echo "ro.gbos.perf_tuning=1"
+    echo "ro.hwui.texture_cache_size=128"
+    echo "ro.hwui.layer_cache_size=64"
+    echo "ro.hwui.path_cache_size=32"
+    echo "ro.hwui.r_buffer_cache_size=16"
+    echo "ro.hwui.gradient_cache_size=4"
+    echo "ro.hwui.drop_shadow_cache_size=8"
+    echo "dalvik.vm.dex2oat-threads=8"
+    echo "dalvik.vm.boot-dex2oat-threads=12"
+    echo "dalvik.vm.image-dex2oat-threads=8"
+    echo "dalvik.vm.background-dex2oat-threads=4"
+  fi
+  if [ "${ISA_HOT_PATCHES:-0}" = 1 ]; then
+    echo "ro.gbos.isa_hot_patches=1"
   fi
   case "${WIFI_COUNTRY:-}" in
     [A-Z][A-Z]) echo "ro.boot.wificountrycode=$WIFI_COUNTRY" ;;
   esac
 } > /tmp/vendor.build.prop && mount --bind /tmp/vendor.build.prop /new/vendor/build.prop \
-  && log "hook: vendor build.prop: protected_vm.supported hidden, sRGB-only display, lcd_density=${DENSITY:-stock}, software GPU props=${GPU_SW:-0}"
+  && log "hook: vendor build.prop: protected_vm.supported hidden, display=$([ "${GBOS_HWC3_HDR_ACTIVE:-0}" = 1 ] && echo HDR10+WCG || echo sRGB-only), lcd_density=${DENSITY:-stock}, software GPU props=${GPU_SW:-0}"
 # Keyboard backlight (tested by tools/test_kbd_backlight.sh): Google's IDC for the built-in keyboard points Android's keyboard
 # backlight at the Chromebook EC's LED (/sys/devices/platform/GOOG0002:00/leds/chromeos::kbd_backlight). Elsewhere that path does
 # not exist, so Android could never set the backlight and logged "EventHub: Can not write to file" on every key press (Latitude
@@ -2038,6 +2306,34 @@ gbos_native_bridge_apply() {
       && log "hook: native bridge: switched to $_nb_lib in ${_nb_f#$1} (NATIVE_BRIDGE=${NATIVE_BRIDGE:-auto})"
   done
   [ "$_nb_i" = 0 ] && log "hook: native bridge: $_nb_lib (no prop file named $_nb_old; NATIVE_BRIDGE=${NATIVE_BRIDGE:-auto})"
+  # Build 17068098 ships libnative_bridge_vdso.so without native_bridge_jni_trampolines, causing
+  # Berberis to abort in VdsoJniTrampolines (e.g. Settings search crash loop). Bind patched copy
+  # before init runs berberis_arm_or_arm64.rc.
+  _nb_vdso="$1/system/lib64/berberis/arm64/libnative_bridge_vdso.so"
+  if [ "$_nb_want" = ndk ] && [ -n "${G:-}" ] && [ -f "$G/patched/libnative_bridge_vdso.so" ] && [ -f "$_nb_vdso" ]; then
+    _nb_vdso_want=1f6b995d02b4123e52d10a963ad657526f08b28aa03c206e5329287dabcc316c
+    _nb_vdso_have=$(sha256sum "$_nb_vdso" 2>/dev/null | cut -d' ' -f1)
+    if [ "$_nb_vdso_have" = "$_nb_vdso_want" ]; then
+      if mount --bind "$G/patched/libnative_bridge_vdso.so" "$_nb_vdso"; then
+        log "hook: native bridge: patched libnative_bridge_vdso.so (+native_bridge_jni_trampolines)"
+        # Non-recursive bind in berberis_arm_or_arm64.rc won't propagate the child file bind-mount
+        # onto /system/lib64/arm64/, so re-bind the patched vdso immediately after the dir bind.
+        _nb_rc="$1/system/etc/init/berberis_arm_or_arm64.rc"
+        if [ -f "$_nb_rc" ] && ! grep -q 'libnative_bridge_vdso\.so' "$_nb_rc" && \
+           grep -qx '    mount none /system/lib64/berberis/arm64 /system/lib64/arm64 bind' "$_nb_rc"; then
+          awk '{ print } $0 == "    mount none /system/lib64/berberis/arm64 /system/lib64/arm64 bind" { print "    mount none /system/lib64/berberis/arm64/libnative_bridge_vdso.so /system/lib64/arm64/libnative_bridge_vdso.so bind" }' "$_nb_rc" > "${TMPDIR:-/tmp}/berberis_arm_or_arm64.rc" \
+            && chmod 0644 "${TMPDIR:-/tmp}/berberis_arm_or_arm64.rc" \
+            && mount --bind "${TMPDIR:-/tmp}/berberis_arm_or_arm64.rc" "$_nb_rc" \
+            && log "hook: native bridge: queued libnative_bridge_vdso.so re-bind in berberis_arm_or_arm64.rc" \
+            || log "hook: native bridge: FAILED to queue libnative_bridge_vdso.so re-bind in berberis_arm_or_arm64.rc"
+        fi
+      else
+        log "hook: native bridge: patched libnative_bridge_vdso.so bind FAILED"
+      fi
+    else
+      log "hook: native bridge: libnative_bridge_vdso.so NOT patched (original is ${_nb_vdso_have:-missing}, expected $_nb_vdso_want)"
+    fi
+  fi
   return 0
 }
 # --- end native bridge ---
@@ -2111,6 +2407,28 @@ EOF
   mount --bind /tmp/effect_config_usb.json /new/vendor/etc/camera/effect_config_usb.json \
     && log "hook: USB camera: disabled Vulkan stream_manipulators in effect_config_usb.json (non-Intel GPU)"
 fi
+# Opt-in CAM_UVC_FAST=1: prevent USB runtime autosuspend cold-wake delays on uvcvideo webcams and
+# drop vendor rc writes that force uvcvideo hwtimestamps=1 (and deprecated nodrop=1).
+if [ "${CAM_UVC_FAST:-0}" = 1 ]; then
+  _uvc_seen=" "
+  for _uvc_i in /sys/bus/usb/drivers/uvcvideo/*; do
+    [ -e "$_uvc_i" ] || continue
+    case "${_uvc_i##*/}" in *:* ) ;; *) continue ;; esac
+    _uvc_dev=$(readlink -f "$_uvc_i/.." 2>/dev/null) || continue
+    case "$_uvc_seen" in *" $_uvc_dev "*) continue ;; esac
+    _uvc_seen="$_uvc_seen$_uvc_dev "
+    if [ -w "$_uvc_dev/power/control" ] && echo on > "$_uvc_dev/power/control" 2>/dev/null; then
+      log "hook: camera: disabled USB autosuspend on ${_uvc_dev##*/}"
+    fi
+  done
+  _cam_rc=/new/vendor/etc/init/android.hardware.camera.provider-usb-service.android-desktop.rc
+  if [ -f "$_cam_rc" ]; then
+    grep -v -E '^[[:space:]]*write[[:space:]]+/sys/module/uvcvideo/parameters/(hwtimestamps|nodrop)[[:space:]]+1[[:space:]]*$' "$_cam_rc" > /tmp/camera-provider-usb.rc \
+      && chmod 0644 /tmp/camera-provider-usb.rc \
+      && mount --bind /tmp/camera-provider-usb.rc "$_cam_rc" \
+      && log "hook: camera: provider-usb rc overridden (hwtimestamps/nodrop removed)"
+  fi
+fi
 # --- camera effects accelerator (tested by tools/test_firmware_lockdown.sh) ---
 # Google's video-call effects (background blur, portrait relight, face retouch: VcEffects) run their LiteRT models on the NPU
 # ("*_litert_accelerator": "Npu"), which only Googlebooks (Intel Meteor Lake and newer, /dev/accel) have; the Latitude 7320's
@@ -2159,6 +2477,21 @@ sed 's/^    start trusty_security_vm_launcher$/    # gbos: plain launcher disabl
 # km_compat, and use a libkm_compat patched to serve its software KeyMint for every security level.
 # All library patches (this one, libz, libcrypto) are bound here from patched/MANIFEST: see gbos_bind_patches above.
 gbos_bind_patches
+gbos_isa_hot_patches() {
+  [ "${ISA_HOT_PATCHES:-0}" = 1 ] || return 0
+  _ih_src=$G/patched/libhwui.so
+  _ih_dst=${NEWROOT:-/new}/system/lib64/libhwui.so
+  _ih_want=89bc7e7aab59792b932ca7e2564d1ddca40141335c0105327b259225a47765a7
+  if [ -f "$_ih_src" ] && [ -f "$_ih_dst" ]; then
+    _ih_have=$(sha256sum "$_ih_dst" | cut -d' ' -f1)
+    if [ "$_ih_have" = "$_ih_want" ]; then
+      mount --bind "$_ih_src" "$_ih_dst" && log "hook: isa_hot: patched $_ih_dst (libhwui.so)" || log "hook: isa_hot: bind FAILED $_ih_dst"
+    else
+      log "hook: isa_hot: $_ih_dst left alone (sha256 $_ih_have)"
+    fi
+  fi
+}
+gbos_isa_hot_patches
 [ -f $G/system_ext_manifest.xml ] && mount --bind $G/system_ext_manifest.xml /new/system_ext/etc/vintf/manifest.xml \
   && log "hook: Trusty KeyMint VINTF declarations hidden"
 # StrongBox KeyMint (vendor APEX) needs the security chip too, and keystore2 aborts boot when a
@@ -2336,7 +2669,7 @@ gbos_audio_card() {
       grep "^ *$_n \[" $_as/cards; return 0
     fi
   done
-  grep '\[' $_as/cards 2>/dev/null | grep -v -i -E 'hdmi|nvidia|HDA ATI|radeon' | head -n 1
+  grep '\[' $_as/cards 2>/dev/null | grep -v -i -E 'hdmi|nvidia|HDA ATI|radeon|\[acp(6x|63|pdmmach)? *\]' | head -n 1
 }
 # --- end audio card selection ---
 A=/new/vendor/etc/audio
@@ -2524,4 +2857,10 @@ if [ "${KVM_TRACE:-0}" = 1 ]; then
   fi
 else
   log "hook: KVM tracing disabled (KVM_TRACE=0)"
+fi
+
+# Opt-in RAM tmpfs for /data and /metadata on Looper USB sticks (avoids slow USB ext4 stalls)
+if [ "${LIVE_TMPFS:-0}" = 1 ]; then
+  FROM=stick
+  log "hook: LIVE_TMPFS=1 -> forcing tmpfs /data and /metadata in RAM"
 fi

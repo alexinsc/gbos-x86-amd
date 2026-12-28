@@ -175,6 +175,11 @@ for pkg in $GLOBAL_BLOAT; do
     am force-stop "$pkg" 2>/dev/null
     pm disable-user --user 10 "$pkg" 2>/dev/null
 done
+if [ "$(getprop ro.gbos.perf_tuning)" = 1 ]; then
+    am force-stop com.asus.chromebook.myasus 2>/dev/null
+    pm disable-user --user 10 com.asus.chromebook.myasus 2>/dev/null
+    pm disable-user --user 0 com.asus.chromebook.myasus 2>/dev/null
+fi
 
 # ==============================================================================
 # 6. SUPPORT USER BACKGROUND PROCESSES & MULTITASKING (User 10)

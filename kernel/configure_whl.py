@@ -205,6 +205,19 @@ _m('SND_AMD_ACP_CONFIG', 'SND_SOC_AMD_RENOIR', 'SND_SOC_AMD_RENOIR_MACH', 'SND_S
    'SND_AMD_ASOC_ACP70', 'SND_SOC_AMD_LEGACY_MACH')
 
 # These must come out exactly as requested after olddefconfig.
+ZEN3 = {
+    # Missing AMD VivoBook hardware
+    'SENSORS_K10TEMP': 'm',
+    'DRM_AMDGPU_USERPTR': 'y',
+    # 90 Hz desktop latency & Zen 3 CPU speedups (keeps CPU security mitigations ON)
+    'HZ_1000': 'y', 'HZ_250': 'n', 'HZ': '1000',
+    'LTO_CLANG_THIN': 'y', 'LTO_NONE': 'n',
+    'X86_NATIVE_CPU': 'y',
+    'INIT_ON_ALLOC_DEFAULT_ON': 'n',
+    'INIT_STACK_NONE': 'y', 'INIT_STACK_ALL_ZERO': 'n',
+    'KFENCE': 'n',
+}
+
 REQUIRED = ['DRM_I915', 'TRIM_UNUSED_KSYMS', 'MODULE_SIG_PROTECT', 'ANDROID_BINDER_IPC', 'BLK_DEV_NVME',
             'KSU', 'VMD', 'IPU_BRIDGE', 'VIDEO_INTEL_IPU6', 'VIDEO_OV5675', 'VIDEO_OV8856', 'VIDEO_DW9714',
             'INTEL_SKL_INT3472', 'GPIO_TPS68470', 'REGULATOR_TPS68470', 'COMMON_CLK_TPS68470',
@@ -244,11 +257,13 @@ def main():
         gmiss = sorted(k for k, v in GENERIC.items() if resolved.get(k, 'n') != v)
         print('generic symbols not resolved (dependency unmet or absent in this tree):', gmiss or 'none')
         sys.exit(1 if bad else 0)
-    args = [a for a in sys.argv if a != '--generic']
+    args = [a for a in sys.argv if a not in ('--generic', '--zen3')]
     values = parse(open(args[1]).read())
     values.update(OVERRIDES)
     if '--generic' in sys.argv:
         values.update(GENERIC)
+    if '--zen3' in sys.argv:
+        values.update(ZEN3)
     open(args[2], 'w').write(render(values))
 
 

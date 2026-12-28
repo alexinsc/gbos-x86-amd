@@ -26,7 +26,8 @@ set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 JOBS=${2:-$(nproc)}
 VOL=${GBOS_KERNEL_VOLUME:-gbos-ksrc}
-C=${CLANG_DIR:-/build/inputs/clang-r584948c}
+C=${CLANG_DIR:-/build/inputs/clang-r584948b}
+ZEN3=${ZEN3:-0}
 
 # The base config: the one embedded in the shipped kernel, unless one is given.
 BASE=${1:-}
@@ -44,7 +45,14 @@ fi
 
 docker run --rm -i --platform linux/amd64 -v "$VOL":/build -v "$ROOT":/host:ro -v "$W":/cfg gbos-kbuild bash -s <<EOF
 set -e
-[ -x $C/bin/clang-22 ] || { echo "missing clang-22 in $C (set CLANG_DIR to an installed toolchain)" >&2; exit 1; }
+if [ -x $C/bin/clang-22 ]; then
+  CC_BIN=$C/bin/clang-22
+elif [ -x $C/bin/clang ]; then
+  CC_BIN=$C/bin/clang
+else
+  echo "missing clang in $C (set CLANG_DIR to an installed toolchain)" >&2; exit 1
+fi
+echo "toolchain: \$CC_BIN (\$(\$CC_BIN --version | head -n 1))"
 export PATH=$C/bin:\$PATH LD_LIBRARY_PATH=$C/lib:\$LD_LIBRARY_PATH
 # KernelSU reads its version from its own git checkout; the volume's files are root's, the
 # checkout on the host is not, so git would refuse it without this.
@@ -81,24 +89,49 @@ P=/host/kernel/max98390 sh /host/kernel/max98390/apply.sh
 
 # 2. the config
 cp /cfg/base.config /build/out/.config
-python3 /host/kernel/configure_whl.py --generic /build/out/.config /build/out/.config.new
+CFG_FLAGS="--generic"
+CMDLINE_VAL="\$(cat /host/kernel/isa_emu_patch/generic_cmdline.txt)"
+if [ "$ZEN3" = 1 ]; then
+  CFG_FLAGS="--generic --zen3"
+  CMDLINE_VAL="\$CMDLINE_VAL nmi_watchdog=0"
+fi
+python3 /host/kernel/configure_whl.py \$CFG_FLAGS /build/out/.config /build/out/.config.new
 cp /build/out/.config.new /build/out/.config
 /build/src/scripts/config --file /build/out/.config \\
-  --set-str CMDLINE "\$(cat /host/kernel/isa_emu_patch/generic_cmdline.txt)" \\
+  --set-str CMDLINE "\$CMDLINE_VAL" \\
   --set-str INITRAMFS_SOURCE ""
-make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=$C/bin/clang-22 olddefconfig > /dev/null
+make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=\$CC_BIN olddefconfig > /dev/null
+python3 /host/kernel/configure_whl.py --check /build/out/.config
+if [ "$ZEN3" = 1 ]; then
+  for sym in CONFIG_HZ_1000=y CONFIG_SENSORS_K10TEMP=m CONFIG_DRM_AMDGPU_USERPTR=y CONFIG_LTO_CLANG_THIN=y CONFIG_X86_NATIVE_CPU=y CONFIG_AMD_PMC=m CONFIG_SND_HDA_RECONFIG=y CONFIG_SND_HDA_HWDEP=y CONFIG_SND_SOC_AMD_RENOIR_MACH=m; do
+    grep -qx "\$sym" /build/out/.config || { echo "ZEN3 config assertion failed: missing \$sym" >&2; exit 1; }
+  done
+  for offsym in CONFIG_INIT_ON_ALLOC_DEFAULT_ON CONFIG_KFENCE; do
+    ! grep -q "^\$offsym=y" /build/out/.config || { echo "ZEN3 config assertion failed: \$offsym should be off" >&2; exit 1; }
+  done
+  echo "ZEN3 config assertions: PASS"
+fi
 
-# 3. the kernel and the modules
-make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=$C/bin/clang-22 -j$JOBS bzImage modules
+# 3. the kernel and the modules (with automatic ThinLTO -> LTO_NONE fallback if needed)
+if ! make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=\$CC_BIN -j$JOBS bzImage modules; then
+  if [ "$ZEN3" = 1 ] && grep -qx "CONFIG_LTO_CLANG_THIN=y" /build/out/.config; then
+    echo "WARN: ThinLTO build failed; retrying with LTO_NONE (keeping all other Zen 3 options)" >&2
+    /build/src/scripts/config --file /build/out/.config -d LTO_CLANG_THIN -e LTO_NONE
+    make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=\$CC_BIN olddefconfig > /dev/null
+    make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=\$CC_BIN -j$JOBS bzImage modules
+  else
+    exit 1
+  fi
+fi
 
 # 4. the stage0 initramfs (busybox + init + the modules stage0 loads) and the kernel with it
 rm -rf /build/modroot_all
-make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=$C/bin/clang-22 \\
+make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=\$CC_BIN \\
   modules_install INSTALL_MOD_PATH=/build/modroot_all INSTALL_MOD_STRIP=1 > /dev/null
 sh /host/kernel/make_stage0_initramfs.sh /build/modroot_all /build/out/gbos_stage0.cpio
 /build/src/scripts/config --file /build/out/.config --set-str INITRAMFS_SOURCE /build/out/gbos_stage0.cpio
-make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=$C/bin/clang-22 olddefconfig > /dev/null
-make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=$C/bin/clang-22 -j$JOBS bzImage
+make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=\$CC_BIN olddefconfig > /dev/null
+make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=\$CC_BIN -j$JOBS bzImage
 echo "BUILD OK"
 EOF
 
@@ -118,8 +151,10 @@ rel=\$(cat /build/out/include/config/kernel.release)
 [ -f /host/usb/modules/lib/modules/\$rel/modules.dep ] || { echo "module tree is not usb/modules/lib/modules/\$rel" >&2; exit 1; }
 # Include the kernel and actual module tree so added or changed modules trigger deployment.
 sh /host/kernel/module_build_id.sh /host/usb/out/BOOTX64.EFI /host/usb/modules/lib/modules/\$rel > /host/usb/modules/lib/modules/\$rel/gbos-build-id
-# the files were written by root in the container: give them back to the user
-chown -R $(id -u):$(id -g) /host/usb/modules /host/usb/kmod /host/usb/out/BOOTX64.EFI
+# In rootless Podman uid 0 inside maps to the host user; only chown when running under real root Docker.
+if [ "\$(stat -c %u /host/usb)" != 0 ]; then
+  chown -R $(id -u):$(id -g) /host/usb/modules /host/usb/kmod /host/usb/out/BOOTX64.EFI
+fi
 for m in btusb btintel btrtl; do
   f=\$(find /build/out/drivers/bluetooth -name "\$m.ko" | head -1)
   [ -n "\$f" ] && cp "\$f" /host/usb/kmod/\$m.ko

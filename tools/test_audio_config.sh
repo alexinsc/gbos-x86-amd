@@ -650,6 +650,10 @@ mkcards $W/a5 "sofsoundwire|sof-soundwire|-" "HDMI|HDA Intel HDMI|Intel_HDMI"
 selcheck "SoundWire card (no HDA codec files) falls back to the name rule" sofsoundwire $W/a5
 mkcards $W/a6 "NVidia|HDA NVidia|-" "PCH|HDA Intel PCH|-"
 selcheck "no codec files at all: name rule" PCH $W/a6
+mkcards $W/a7 "acp|acp|-"
+selcheck "capture-only AMD ACP DMIC card alone is skipped (waits for HDA re-probe)" "" $W/a7
+mkcards $W/a8 "Generic|HD-Audio Generic|Realtek_ALC294" "acp|acp|-"
+selcheck "AMD HDA ALC294 alongside ACP DMIC picks ALC294" Generic $W/a8
 
 echo "$n checks, $fail failed"
 [ $fail = 0 ] && echo AUDIO_CONFIG_TEST_PASS

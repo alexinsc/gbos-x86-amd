@@ -1,21 +1,29 @@
 #!/bin/sh
-# Ignore the Colorspace property on eDP (AMD). Google's drm_hwcomposer sets it to BT2020_RGB on the built-in panel
-# (issue 39, Lenovo 83KG: display.txt "eDP-1 colorspace=BT2020_RGB"), so amdgpu picks COLOR_SPACE_2020_RGB_FULLRANGE and
-# sends BT.2020 colorimetry to the panel. SurfaceFlinger really outputs sRGB (has_wide_color_display=false), so a panel
-# that honours the colorimetry (the 83KG's LEN145WQ+ lists BT2020RGB in its EDID) maps the colours wrongly and looks pale.
-# eDP always gets the default (sRGB) output colour space; the property stays (the HWC may depend on it), external
-# DP/HDMI are unchanged. The amdgpu counterpart of i915_edp_colorspace.sh. Idempotent.
+# Ignore the Colorspace property on eDP (AMD) when no HDR_OUTPUT_METADATA is set.
+# On SDR-only laptops, Google's drm_hwcomposer can set eDP Colorspace to BT2020_RGB while SurfaceFlinger
+# outputs sRGB (has_wide_color_display=false), making panels whose EDID lists BT2020RGB (e.g., issue 39,
+# Lenovo 83KG LEN145WQ+) map sRGB into BT.2020 and look pale.
+# However, unconditionally forcing DRM_MODE_COLORIMETRY_DEFAULT on eDP would silently break true 10-bit
+# HDR10 + BT.2020 on HDR OLED eDP panels (e.g., Samsung SDC4171) where hwc3-drm sets HDR_OUTPUT_METADATA
+# (ST.2084 PQ or persistent-HDR metadata) alongside BT2020_RGB. Therefore, only fall back to
+# DRM_MODE_COLORIMETRY_DEFAULT on eDP when !connector_state->hdr_output_metadata; external DP/HDMI and
+# HDR-active eDP streams honour connector_state->colorspace unchanged.
+# Idempotent (also upgrades trees patched by the earlier unconditional version of this script).
 set -e
 cd "${KSRC:-/build/src}/drivers/gpu/drm/amd/display/amdgpu_dm"
-grep -q 'gbos: eDP always gets the default colorimetry' amdgpu_dm.c && { echo already; exit 0; }
+if grep -q 'kernel/isa_emu_patch/amdgpu_edp_colorspace.sh' amdgpu_dm.c && \
+   grep -q '!connector_state->hdr_output_metadata' amdgpu_dm.c; then
+  echo already
+  exit 0
+fi
 python3 - amdgpu_dm.c <<'EOF'
 import sys
 p = sys.argv[1]; s = open(p).read()
-old = """	enum dc_color_space color_space = COLOR_SPACE_SRGB;
+upstream = """	enum dc_color_space color_space = COLOR_SPACE_SRGB;
 
 	switch (connector_state->colorspace) {
 """
-new = """	enum dc_color_space color_space = COLOR_SPACE_SRGB;
+prev_patch = """	enum dc_color_space color_space = COLOR_SPACE_SRGB;
 	enum drm_colorspace colorspace = connector_state->colorspace;
 
 	/* gbos: eDP always gets the default colorimetry (kernel/isa_emu_patch/amdgpu_edp_colorspace.sh). */
@@ -25,7 +33,23 @@ new = """	enum dc_color_space color_space = COLOR_SPACE_SRGB;
 
 	switch (colorspace) {
 """
-assert s.count(old) == 1, "anchor mismatch"
-open(p, 'w').write(s.replace(old, new))
+new = """	enum dc_color_space color_space = COLOR_SPACE_SRGB;
+	enum drm_colorspace colorspace = connector_state->colorspace;
+
+	/* gbos: eDP falls back to default colorimetry only when HDR metadata is absent (kernel/isa_emu_patch/amdgpu_edp_colorspace.sh). */
+	if (connector_state->connector &&
+	    connector_state->connector->connector_type == DRM_MODE_CONNECTOR_eDP &&
+	    !connector_state->hdr_output_metadata)
+		colorspace = DRM_MODE_COLORIMETRY_DEFAULT;
+
+	switch (colorspace) {
+"""
+if s.count(upstream) == 1:
+    s = s.replace(upstream, new)
+elif s.count(prev_patch) == 1:
+    s = s.replace(prev_patch, new)
+else:
+    raise AssertionError("anchor mismatch")
+open(p, 'w').write(s)
 EOF
-grep -n -B3 -A4 'gbos: eDP always gets the default colorimetry' amdgpu_dm.c
+grep -n -B3 -A5 'kernel/isa_emu_patch/amdgpu_edp_colorspace.sh' amdgpu_dm.c

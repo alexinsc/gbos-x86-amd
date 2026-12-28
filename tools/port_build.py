@@ -279,7 +279,10 @@ def anchors(root):
     # is not listed leaves AMD, Haswell/Broadwell and virtual GPUs with no Vulkan driver at all (zygote crash loop; build 17068098)
     hook = open(os.path.join(ROOT, 'usb', 'hook.sh')).read()
     for var, rel in (('GBOS_GRALLOC_SHA', 'lib64/libminigbm_gralloc.so'), ('GBOS_LIBGBM_SHA', 'lib64/libgbm.so'),
-                     ('GBOS_VKINTEL_SHA', 'lib64/hw/vulkan.intel.so')):
+                     ('GBOS_VKINTEL_SHA', 'lib64/hw/vulkan.intel.so'),
+                     ('GBOS_HWC3_SHA', 'bin/hw/android.hardware.composer.hwc3-service.drm'),
+                     ('GBOS_IHD_SHA', 'lib64/iHD_drv_video.so'),
+                     ('GBOS_IGDGMM_SHA', 'lib64/libigdgmm_android.so')):
         m = re.search(r'^%s="?([0-9a-f ]+)"?$' % var, hook, re.M)
         f = os.path.join(base(root, 'vendor'), rel)
         if not m or not os.path.isfile(f):
@@ -288,8 +291,10 @@ def anchors(root):
         h = sha(f)
         if h in m.group(1).split():
             note('OK', 'anchor: hook.sh %s lists vendor/%s (%s)' % (var, rel, h[:12]))
-        elif var == 'GBOS_VKINTEL_SHA':
+        elif var in ('GBOS_VKINTEL_SHA', 'GBOS_IHD_SHA', 'GBOS_IGDGMM_SHA'):
             note('FAIL', 'anchor: vendor/%s is new (%s): add it to hook.sh %s (replaced whole, so listing it is enough)' % (rel, h, var))
+        elif var == 'GBOS_HWC3_SHA':
+            note('FAIL', 'anchor: vendor/%s is new (%s): its HDR patch (tools/patch_hwc3_hdr.py) must be redone and %s updated' % (rel, h, var))
         else:
             note('FAIL', 'anchor: vendor/%s is new (%s): its amdgpu patch (tools/patch_*_amdgpu.py) must be redone and %s updated' % (rel, h, var))
     # sepolicy domains gbos.rc names in seclabel lines are checked on the device (init refuses unknown labels): list them for a human
