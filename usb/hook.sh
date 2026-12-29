@@ -956,8 +956,18 @@ gbos_powerhint_tune() {
       sub(/^.*"Name"[[:space:]]*:[[:space:]]*"/, "", node)
       sub(/".*$/, "", node)
     }
-    node == "TopAppUclamp" && /"75"/ { gsub(/"75"/, "\"0\"") }
-    node == "SchedLoadBalance" && /"0"/ { gsub(/"0"/, "\"1\"") }
+    /"Node"[[:space:]]*:/ {
+      act_node = $0
+      sub(/^.*"Node"[[:space:]]*:[[:space:]]*"/, "", act_node)
+      sub(/".*$/, "", act_node)
+    }
+    node == "TopAppUclamp" && /"DefaultIndex"[[:space:]]*:[[:space:]]*0/ {
+      sub(/"DefaultIndex"[[:space:]]*:[[:space:]]*0/, "\"DefaultIndex\": 1")
+    }
+    act_node == "SchedLoadBalance" && /"Value"[[:space:]]*:[[:space:]]*"0"/ {
+      sub(/"Value"[[:space:]]*:[[:space:]]*"0"/, "\"Value\": \"1\"")
+    }
+    /}/ { node = ""; act_node = "" }
     {
       gsub(/"0-7"/, "\"" all "\"")
       gsub(/"4-7"/, "\"" hi "\"")
