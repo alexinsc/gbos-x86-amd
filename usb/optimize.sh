@@ -188,6 +188,16 @@ setprop persist.sys.max_cached_processes 64
 setprop ro.sys.fw.bg_apps_limit 64
 setprop sys.use_fifo_ui 1
 
+# SKIP_SETUP=1 bypasses SetupWizard, so SettingsInitialize never receives SETUP_WIZARD_FINISHED
+# and DeepLinkHomepageActivity stays disabled, causing SearchResultTrampoline to crash with
+# ActivityNotFoundException on android.settings.SETTINGS_EMBED_DEEP_LINK_ACTIVITY when clicking
+# Settings results from the Super-key launcher search bar.
+_settings_users=$(pm list users 2>/dev/null | sed -n 's/.*UserInfo{\([0-9]*\):.*/\1/p')
+for _u in ${_settings_users:-0 10}; do
+    pm enable --user "$_u" com.android.settings/com.android.settings.homepage.DeepLinkHomepageActivity >/dev/null 2>&1
+    pm enable --user "$_u" com.android.settings/com.android.settings.search.SearchStateReceiver >/dev/null 2>&1
+done
+
 pm grant --user 10 com.google.ambient.streaming android.permission.ACCESS_LOCAL_NETWORK 2>/dev/null
 
 sync
