@@ -13,7 +13,15 @@ OUT=${1:-$HERE/../../build/amdgpu-gralloc}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 
-docker run --rm --platform linux/amd64 -v gbos-swsr:/w:ro -v "$HERE":/src:ro -v "$OUT":/out gbos-radvbuild sh -ec '
+DOCKER=${DOCKER:-$(command -v docker 2>/dev/null || command -v podman)}
+OUT_VOL="$OUT:/out"
+IMAGE=${IMAGE:-gbos-radvbuild}
+if [ "$(basename "$DOCKER")" = "podman" ]; then
+  OUT_VOL="$OUT:/out:Z"
+  IMAGE="localhost/gbos-radvbuild"
+fi
+
+"$DOCKER" run --rm --platform linux/amd64 -v gbos-swsr:/w:ro -v "$HERE":/src:ro -v "$OUT_VOL" "$IMAGE" sh -ec '
   NDK=/w/android-ndk-r30
   TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
   CC="$TC/x86_64-linux-android34-clang"

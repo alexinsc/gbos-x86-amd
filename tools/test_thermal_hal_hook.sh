@@ -17,10 +17,12 @@ mount() { printf 'mount %s\n' "$*" >> "$T/mounts"; [ "${FAIL_MOUNT:-0}" != 1 ]; 
 hide() { ( cd "$T" && gbos_thermal_hal_hide_google "$1" ); }
 
 reset() { rm -f "$T/log" "$T/mounts"; : > "$T/log"; : > "$T/mounts"; GBOS_THERMAL_HAL_RC=stale; }
-G=$T/gbos; mkdir -p "$G"
+export GBOS_TMP="$T"
+G=$T/gbos; mkdir -p "$G" "$T/new/vendor/etc/init"
+: > "$T/new/vendor/etc/init/android.hardware.thermal-service.pixel.rc"
 
 # 1. THERMAL_HAL unset (an old gbos.cfg without the key) or 0: nothing selected, nothing mounted
-reset; unset THERMAL_HAL; gbos_thermal_hal_select; hide /new
+reset; unset THERMAL_HAL; gbos_thermal_hal_select; hide "$T/new"
 [ -z "$GBOS_THERMAL_HAL_RC" ] || bad "selected without THERMAL_HAL=1"
 [ ! -s "$T/mounts" ] || bad "mounted without THERMAL_HAL=1"
 grep -q 'Google.s (THERMAL_HAL=0)' "$T/log" || bad "no log line for the default"
@@ -28,7 +30,7 @@ reset; THERMAL_HAL=0; gbos_thermal_hal_select
 [ -z "$GBOS_THERMAL_HAL_RC" ] || bad "selected with THERMAL_HAL=0"
 
 # 2. THERMAL_HAL=1 but no binary (or not executable): Google's HAL stays, loudly
-reset; THERMAL_HAL=1; gbos_thermal_hal_select; hide /new
+reset; THERMAL_HAL=1; gbos_thermal_hal_select; hide "$T/new"
 [ -z "$GBOS_THERMAL_HAL_RC" ] && [ ! -s "$T/mounts" ] || bad "selected with no binary"
 grep -q 'THERMAL_HAL=1 but gbos/gbos_thermal_hal is missing' "$T/log" || bad "no log line for the missing binary"
 : > "$G/gbos_thermal_hal"; chmod 644 "$G/gbos_thermal_hal"
@@ -45,12 +47,19 @@ grep -q '^    interface aidl android.hardware.thermal.IThermal/default$' "$T/rc"
 grep -q '^    user system$' "$T/rc" || bad "user"
 ! grep -q '\$' "$T/rc" || bad "a \$ in the rc text would be a property reference in init"
 grep -q 'open gbos_thermal_hal selected' "$T/log" || bad "no selection log line"
-GBOS_THERMAL_HAL_RC=$GBOS_THERMAL_HAL_RC hide /new
-grep -q 'mount --bind /tmp/empty.rc /new/vendor/etc/init/android.hardware.thermal-service.pixel.rc' "$T/mounts" || bad "Google's rc not emptied"
+GBOS_THERMAL_HAL_RC=$GBOS_THERMAL_HAL_RC hide "$T/new"
+grep -q "mount --bind $T/empty.rc $T/new/vendor/etc/init/android.hardware.thermal-service.pixel.rc" "$T/mounts" || bad "Google's rc not emptied"
 grep -q "Google's android.hardware.thermal-service.pixel not started" "$T/log" || bad "no hide log line"
 
+# 3b. desktop thermal-service rc variant is also hidden when present
+mkdir -p "$T/new-desktop/vendor/etc/init"
+: > "$T/new-desktop/vendor/etc/init/android.hardware.thermal-service.desktop.rc"
+reset; gbos_thermal_hal_select; GBOS_THERMAL_HAL_RC=$GBOS_THERMAL_HAL_RC hide "$T/new-desktop"
+grep -q "mount --bind $T/empty.rc $T/new-desktop/vendor/etc/init/android.hardware.thermal-service.desktop.rc" "$T/mounts" || bad "Google's desktop rc not emptied"
+grep -q "Google's android.hardware.thermal-service.desktop not started" "$T/log" || bad "no desktop hide log line"
+
 # 4. the hide mount fails: said so in the log
-reset; gbos_thermal_hal_select; FAIL_MOUNT=1 hide /new; FAIL_MOUNT=0
+reset; gbos_thermal_hal_select; FAIL_MOUNT=1 hide "$T/new"; FAIL_MOUNT=0
 grep -q 'cannot hide Google.s thermal-service rc' "$T/log" || bad "failed hide not logged"
 
 # 5. static wiring

@@ -102,17 +102,19 @@ gbos_amd_powertool() {
         set-soc-slider)
             # Keep amdgpu DPM at kernel "auto" — toggling manual/auto mid-scanout causes
             # Renoir/Cezanne DCN 2.1 FCLK/MCLK glittering on high-pixel-clock 2.8K 90 Hz eDP panels.
-            case "$2" in
+            _sl_rest="${2:-}${3:+ $3}${4:+ $4}"
+            case "$_sl_rest" in
                 performance)
                     _pt_set_epp performance
                     ;;
                 low-power)
                     _pt_set_epp power
                     ;;
-                balanced)
-                    if [ "$3" = 1 ] && [ -z "${4:-}" ]; then
-                        _pt_set_epp balance_performance
-                    elif _pt_on_battery; then
+                "balanced 1")
+                    _pt_set_epp balance_performance
+                    ;;
+                balanced|"balanced "*)
+                    if _pt_on_battery; then
                         _pt_set_epp balance_power
                     else
                         _pt_set_epp balance_performance
@@ -281,10 +283,24 @@ pm grant --user 10 com.google.ambient.streaming android.permission.ACCESS_LOCAL_
 # Lock native high refresh rate (e.g. 90 Hz OLED) so Android 17's normal=60 category never causes
 # 60-on-90 Hz 2:1 pulldown judder on non-VRR panels.
 if [ "$(getprop ro.gbos.perf_tuning)" = 1 ]; then
-    _hz=$(dumpsys display 2>/dev/null | sed -n 's/.*DisplayDeviceInfo{"Built-in Screen".*renderFrameRate \([0-9]*\).*/\1/p' | head -n 1)
+    _hz=$(dumpsys display 2>/dev/null | sed -n 's/.*DisplayDeviceInfo{.*renderFrameRate \([0-9]*\)[^0-9].*type INTERNAL.*/\1/p' | head -n 1)
     if [ -n "$_hz" ] && [ "$_hz" -ge 85 ]; then
-        settings put system peak_refresh_rate "${_hz}.0" 2>/dev/null
-        settings put system min_refresh_rate "${_hz}.0" 2>/dev/null
+        for _u in ${_settings_users:-0 10}; do
+            for _rk in peak_refresh_rate min_refresh_rate; do
+                _cur=$(settings get --user "$_u" system "$_rk" 2>/dev/null)
+                _cur_i=${_cur%%.*}
+                case "$_cur_i" in
+                    ""|null)
+                        settings put --user "$_u" system "$_rk" "${_hz}.0" 2>/dev/null
+                        ;;
+                    *[!0-9]*)
+                        ;;
+                    *)
+                        [ "$_cur_i" -lt "$_hz" ] && settings put --user "$_u" system "$_rk" "${_hz}.0" 2>/dev/null
+                        ;;
+                esac
+            done
+        done
     fi
 fi
 

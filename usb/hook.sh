@@ -26,6 +26,13 @@ if [ -f "$G/gbos.cfg" ] && grep -q '^MODE=live' "$G/gbos.cfg" 2>/dev/null; then
   sync 2>/dev/null || true
 fi
 
+# Opt-in RAM tmpfs for /data and /metadata on Looper USB sticks (avoids slow USB ext4 stalls).
+# Placed before any $FROM consumers (e.g. gbos_camera_capture, gbos_fp, gbos_grow_data).
+if [ "${LIVE_TMPFS:-0}" = 1 ]; then
+  FROM=stick
+  log "hook: LIVE_TMPFS=1 -> forcing tmpfs /data and /metadata in RAM"
+fi
+
 # The gbos FAT volume (the stick, or the NVMe install's GBOSSYS): report the previous shutdown and run a read-only fsck.fat when it was not
 # clean (fat-check.txt), and start the watcher that remounts it read-only at init's last shutdown step, so the next boot finds it clean.
 # usb/stick_fat.sh; gbos.cfg FAT_FSCK=auto|1|0, FAT_CLEAR_DIRTY=1|0, FAT_REPAIR_LOGS=1|0, FAT_SHUTDOWN_RO=1|0, FAT_SHUTDOWN_SYSRQ=1|0. Reports: fat-check.txt,
@@ -562,11 +569,12 @@ service gbos_thermal_hal /postinstall/gbos/gbos_thermal_hal
 # $1 = new root. Empties Google's thermal-service rc (its service and the property trigger that starts it).
 gbos_thermal_hal_hide_google() {
   [ -n "${GBOS_THERMAL_HAL_RC:-}" ] || return 0
-  : > /tmp/empty.rc
+  _th_empty=${GBOS_TMP:-/tmp}/empty.rc
+  : > "$_th_empty"
   _th_hidden=0
   for _th_rc in android.hardware.thermal-service.pixel.rc android.hardware.thermal-service.desktop.rc; do
     if [ -f "$1/vendor/etc/init/$_th_rc" ]; then
-      if mount --bind /tmp/empty.rc "$1/vendor/etc/init/$_th_rc"; then
+      if mount --bind "$_th_empty" "$1/vendor/etc/init/$_th_rc"; then
         _th_hidden=$((_th_hidden + 1))
         log "hook: thermal HAL: Google's ${_th_rc%.rc} not started"
       else
@@ -1332,12 +1340,12 @@ on property:init.svc.wpa_supplicant_mainline=running
     start gbos_ath11k_ps
 
 on property:sys.boot_completed=1
-    exec_background - root root -- /system/bin/settings put global wifi_scan_always_enabled 0"
+    exec_background u:r:shell:s0 root root -- /system/bin/settings put global wifi_scan_always_enabled 0"
 }
 
 # Opt-in MediaTek MT7921 tuning (MT7921_WIFI_TUNING=1 in gbos.cfg): disable Google's forced roaming
 # and periodic bgscan in wpa_supplicant configs, apply WIFI_COUNTRY via iw reg set, keep 802.11 power
-# save off, and ensure Wi-Fi is enabled when entering the desktop session (User 10).
+# save ON by default unless MT7921_DISABLE_PS=1, and ensure Wi-Fi is enabled when entering the desktop session (User 10).
 gbos_mt7921_wifi_tuning() {
   _mw_root=${NEWROOT:-/new}
   _mw_pm=${GBOS_PROC_MODULES:-/proc/modules}
@@ -1383,11 +1391,11 @@ on property:init.svc.wpa_supplicant_mainline=running
     start gbos_mt7921_ps
 
 on property:sys.boot_completed=1
-    exec_background - root root -- /system/bin/cmd wifi set-wifi-enabled enabled
-    exec_background - root root -- /system/bin/settings put global wifi_scan_always_enabled 0
+    exec_background u:r:shell:s0 root root -- /system/bin/cmd wifi set-wifi-enabled enabled
+    exec_background u:r:shell:s0 root root -- /system/bin/settings put global wifi_scan_always_enabled 0
 
 on property:sys.user.10.ce_available=true
-    exec_background - root root -- /system/bin/cmd wifi set-wifi-enabled enabled"
+    exec_background u:r:shell:s0 root root -- /system/bin/cmd wifi set-wifi-enabled enabled"
   log "hook: mt7921e: Wi-Fi tuning service queued (MT7921_WIFI_TUNING=1)"
 }
 
@@ -2300,9 +2308,9 @@ case "${MEDIA_VOL_STEPS:-}" in ''|*[!0-9]*|0) _gbos_vol_steps=;; *) _gbos_vol_st
       echo "debug.renderengine.graphite_desktop_optin=false"
       echo "debug.renderengine.vulkan=false"
     fi
-    if [ "${RADV_VULKAN_UI:-0}" = 1 ] && [ "${GPU_VK:-}" = radv ]; then
+    if [ "${GPU_VK:-}" = radv ] || [ "${GPU_VK:-}" = hasvk ]; then
       # Keep render_ahead=0 for low input latency, but keep SurfaceFlinger's 3-buffer swapchain
-      # (matches Google's vendor/build.prop) and GL backpressure enabled to avoid 2880x1800@90Hz tile/swapchain races.
+      # (matches Google's vendor/build.prop) and GL backpressure enabled to avoid tile/swapchain races on hardware Vulkan GPUs.
       echo "ro.hwui.render_ahead=0"
       echo "ro.surface_flinger.max_frame_buffer_acquired_buffers=3"
       echo "debug.sf.enable_gl_backpressure=1"
@@ -2986,10 +2994,4 @@ if [ "${KVM_TRACE:-0}" = 1 ]; then
   fi
 else
   log "hook: KVM tracing disabled (KVM_TRACE=0)"
-fi
-
-# Opt-in RAM tmpfs for /data and /metadata on Looper USB sticks (avoids slow USB ext4 stalls)
-if [ "${LIVE_TMPFS:-0}" = 1 ]; then
-  FROM=stick
-  log "hook: LIVE_TMPFS=1 -> forcing tmpfs /data and /metadata in RAM"
 fi

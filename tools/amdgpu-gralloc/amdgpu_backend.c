@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <android/log.h>
@@ -595,7 +596,11 @@ static int amdgpu_bo_invalidate(struct bo *bo, struct mapping *mapping) {
     union drm_amdgpu_gem_wait_idle wait;
     memset(&wait, 0, sizeof(wait));
     wait.in.handle = bo->handle.u32;
-    wait.in.timeout = 1000000000ULL; /* 1s */
+    struct timespec ts;
+    uint64_t timeout_ns = 1000000000ULL; /* 1s */
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+        timeout_ns += (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+    wait.in.timeout = timeout_ns;
     drmIoctl(bo->drv->fd, DRM_IOCTL_AMDGPU_GEM_WAIT_IDLE, &wait);
     return 0;
 }

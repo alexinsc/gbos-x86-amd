@@ -10,6 +10,7 @@ WORK is a directory holding the extracted build:  system/  vendor/  system_ext/ 
 What it does
   1. Patches (the "substitutions"), each located by pattern or exported symbol, never by address:
        libz.so       tools/patch_libz_adler.py   adler32_z always takes its scalar path        (system, vendor)
+                     + tools/patch_libz_gfni.py  replace 3 GFNI vgf2p8affineqb 2-bit reversals
        libcrypto.so  tools/boringssl_replace.py  our source-built BoringSSL (usb/patched/libcrypto.so, tools/boringssl-android/) when
                                                  its exports match Google's copy, else tools/sha_redirect.py (SHA-NI block functions
                                                  jump to the scalar ones) (system, vendor, APEX copies)
@@ -35,8 +36,8 @@ PY = sys.executable
 # kind: early = bound by early_patch.sh (and again by hook.sh as a fail-safe), bind = hook.sh, apex = apex_patch.sh
 # (tree, path in tree, path on the device as seen by hook.sh, patcher, patched file relative to the gbos folder)
 TARGETS = [
-    ('early', 'system', 'lib64/libz.so', '/new/system/lib64/libz.so', 'patch_libz_adler.py', 'patched/system.libz.so'),
-    ('early', 'vendor', 'lib64/libz.so', '/new/vendor/lib64/libz.so', 'patch_libz_adler.py', 'patched/vendor.libz.so'),
+    ('early', 'system', 'lib64/libz.so', '/new/system/lib64/libz.so', ('patch_libz_adler.py', 'patch_libz_gfni.py'), 'patched/system.libz.so'),
+    ('early', 'vendor', 'lib64/libz.so', '/new/vendor/lib64/libz.so', ('patch_libz_adler.py', 'patch_libz_gfni.py'), 'patched/vendor.libz.so'),
     ('early', 'system', 'lib64/libcrypto.so', '/new/system/lib64/libcrypto.so', 'boringssl_replace.py', 'patched/system.libcrypto.so'),
     ('early', 'vendor', 'lib64/libcrypto.so', '/new/vendor/lib64/libcrypto.so', 'boringssl_replace.py', 'patched/vendor.libcrypto.so'),
     ('bind', 'system', 'lib64/libkm_compat.so', '/new/system/lib64/libkm_compat.so', 'patch_km_compat.py', 'libkm_compat.so'),
@@ -107,23 +108,44 @@ def changed_regions(a, b):
 
 
 def patch_one(tree_root, tree, rel, patcher, shipped, outdir, label, ours=None):
-    """Run one patcher on tree/rel. -> dict(entry) or None when it could not be patched."""
+    """Run one or more chained patchers on tree/rel. -> dict(entry) or None when it could not be patched."""
     src = os.path.join(base(tree_root, tree) if not tree.startswith('apex/') else os.path.join(tree_root, tree), rel)
     if not os.path.isfile(src):
         note('FAIL', '%s: %s/%s does not exist in this build' % (label, tree, rel))
         return None
+    patchers = (patcher,) if isinstance(patcher, str) else tuple(patcher)
+    if not patchers:
+        note('FAIL', '%s: no patcher specified' % label)
+        return None
     orig_sha = sha(src)
     dst = os.path.join(outdir, label.replace('/', '_'))
-    rc, out = run([PY, '-I', os.path.join(HERE, patcher), src, dst])
-    if rc != 0 or not os.path.isfile(dst):
-        note('FAIL', '%s: %s found no match (exit %s): %s' % (label, patcher, rc, out.splitlines()[-1] if out else ''))
-        return None
-    if out.startswith('replaced'):
-        ship = os.path.join(USB, ours or OURS)
-        note('OK', '%s: %s [orig %s]' % (label, out.splitlines()[0], orig_sha[:12]))
-        return {'orig_sha': orig_sha, 'patched': ship, 'shipped': ours or OURS}
-    if out.startswith('sha_redirect'):
-        note('WARN', '%s: %s' % (label, out.splitlines()[0]))
+    cur_src = src
+    steps_tmp = []
+    out = ''
+    for i, p in enumerate(patchers):
+        step_dst = dst if i == len(patchers) - 1 else '%s.step%d' % (dst, i)
+        if step_dst != dst:
+            steps_tmp.append(step_dst)
+        rc, out = run([PY, '-I', os.path.join(HERE, p), cur_src, step_dst])
+        if rc != 0 or not os.path.isfile(step_dst):
+            for tf in steps_tmp:
+                if os.path.exists(tf):
+                    os.remove(tf)
+            note('FAIL', '%s: %s found no match (exit %s): %s' % (label, p, rc, out.splitlines()[-1] if out else ''))
+            return None
+        if out.startswith('replaced'):
+            for tf in steps_tmp:
+                if os.path.exists(tf):
+                    os.remove(tf)
+            ship = os.path.join(USB, ours or OURS)
+            note('OK', '%s: %s [orig %s]' % (label, out.splitlines()[0], orig_sha[:12]))
+            return {'orig_sha': orig_sha, 'patched': ship, 'shipped': ours or OURS}
+        if out.startswith('sha_redirect'):
+            note('WARN', '%s: %s' % (label, out.splitlines()[0]))
+        cur_src = step_dst
+    for tf in steps_tmp:
+        if os.path.exists(tf):
+            os.remove(tf)
     a, b = open(src, 'rb').read(), open(dst, 'rb').read()
     regs = changed_regions(a, b)
     if regs is not None and not regs:
@@ -295,8 +317,52 @@ def anchors(root):
             note('FAIL', 'anchor: vendor/%s is new (%s): add it to hook.sh %s (replaced whole, so listing it is enough)' % (rel, h, var))
         elif var == 'GBOS_HWC3_SHA':
             note('FAIL', 'anchor: vendor/%s is new (%s): its HDR patch (tools/patch_hwc3_hdr.py) must be redone and %s updated' % (rel, h, var))
+        elif var == 'GBOS_GRALLOC_SHA':
+            note('FAIL', 'anchor: vendor/%s is new (%s): regenerate libminigbm_gralloc.amdgpu.so, .ab24.so (--keep-ab24), and .tiled.so (--tiled-plugin) with tools/patch_gralloc_amdgpu.py and update %s' % (rel, h, var))
         else:
             note('FAIL', 'anchor: vendor/%s is new (%s): its amdgpu patch (tools/patch_*_amdgpu.py) must be redone and %s updated' % (rel, h, var))
+    # Berberis vdso pin & re-bind anchor line in berberis_arm_or_arm64.rc
+    nb_vdso = os.path.join(base(root, 'system'), 'lib64/berberis/arm64/libnative_bridge_vdso.so')
+    if os.path.isfile(nb_vdso):
+        m = re.search(r'^\s*_nb_vdso_want="?([0-9a-f]+)"?\s*$', hook, re.M)
+        h = sha(nb_vdso)
+        if not m:
+            note('WARN', 'anchor: hook.sh _nb_vdso_want not found (cannot verify system/lib64/berberis/arm64/libnative_bridge_vdso.so %s)' % h[:12])
+        elif h == m.group(1):
+            note('OK', 'anchor: hook.sh _nb_vdso_want matches system/lib64/berberis/arm64/libnative_bridge_vdso.so (%s)' % h[:12])
+        else:
+            note('WARN', 'anchor: system/lib64/berberis/arm64/libnative_bridge_vdso.so is new (%s, hook.sh _nb_vdso_want has %s): regenerate with tools/patch_berberis_vdso.py and update _nb_vdso_want in usb/hook.sh' % (h[:12], m.group(1)[:12]))
+    if has(root, 'system', 'etc/init/berberis_arm_or_arm64.rc'):
+        nb_line = '    mount none /system/lib64/berberis/arm64 /system/lib64/arm64 bind'
+        n = grep_count(root, 'system', 'etc/init/berberis_arm_or_arm64.rc', nb_line)
+        need(n is not None and n >= 1,
+             'berberis_arm_or_arm64.rc has "%s" (hook.sh inserts libnative_bridge_vdso.so re-bind after it)' % nb_line.strip(),
+             'hook.sh will not re-bind the patched libnative_bridge_vdso.so into /system/lib64/arm64/')
+    # Opt-in isa_hot pins: libhwui.so (usb/hook.sh) and APEX payloads (usb/apex_patch.sh)
+    hwui = os.path.join(base(root, 'system'), 'lib64/libhwui.so')
+    if os.path.isfile(hwui):
+        m = re.search(r'^\s*_ih_want="?([0-9a-f]+)"?\s*$', hook, re.M)
+        h = sha(hwui)
+        if not m:
+            note('WARN', 'anchor: hook.sh _ih_want not found (cannot verify system/lib64/libhwui.so %s)' % h[:12])
+        elif h == m.group(1):
+            note('OK', 'anchor: hook.sh _ih_want matches system/lib64/libhwui.so (%s)' % h[:12])
+        else:
+            note('WARN', 'anchor: system/lib64/libhwui.so is new (%s, hook.sh _ih_want has %s): regenerate with tools/patch_isa_hot.py hwui and update _ih_want in usb/hook.sh' % (h[:12], m.group(1)[:12]))
+    apex_sh_path = os.path.join(ROOT, 'usb', 'apex_patch.sh')
+    if os.path.isfile(apex_sh_path):
+        apex_specs = re.findall(r'"(/apex/[^:"]+):([0-9a-f]{64}):([^"]+)"', open(apex_sh_path).read())
+        if not apex_specs:
+            note('WARN', 'anchor: could not parse _spec entries from usb/apex_patch.sh')
+        for target, want, _ in apex_specs:
+            rel = target.lstrip('/')
+            f = os.path.join(root, rel)
+            if os.path.isfile(f):
+                h = sha(f)
+                if h == want:
+                    note('OK', 'anchor: apex_patch.sh _spec matches %s (%s)' % (rel, h[:12]))
+                else:
+                    note('WARN', 'anchor: %s is new (%s, apex_patch.sh _spec has %s): regenerate with tools/patch_isa_hot.py and update _spec in usb/apex_patch.sh' % (rel, h[:12], want[:12]))
     # sepolicy domains gbos.rc names in seclabel lines are checked on the device (init refuses unknown labels): list them for a human
     note('INFO', 'anchor: not checkable here: SELinux types used by gbos.rc (u:r:shell:s0, u:r:hal_gatekeeper_default:s0), the dm/loop setup in stage0 and '
          'first-stage init expectations. Boot once and read stage0-dmesg.txt')

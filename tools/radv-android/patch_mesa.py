@@ -134,6 +134,12 @@ fail:
    return result;'''
 QC_FAIL_NEW = '''   return VK_SUCCESS;
 fail:
+   vk_queue_finish(&queue->vk);
+   if (queue->owns_hw_ctx && queue->hw_ctx)
+      device->ws->ctx_destroy(queue->hw_ctx);
+   return result;'''
+QC_FAIL_PREVIOUS = '''   return VK_SUCCESS;
+fail:
    if (queue->owns_hw_ctx && queue->hw_ctx)
       device->ws->ctx_destroy(queue->hw_ctx);
    vk_queue_finish(&queue->vk);
@@ -143,6 +149,11 @@ QC_FINISH_OLD = '''   radv_queue_state_finish(&queue->state, device);
    vk_queue_finish(&queue->vk);
 }'''
 QC_FINISH_NEW = '''   radv_queue_state_finish(&queue->state, device);
+   vk_queue_finish(&queue->vk);
+   if (queue->owns_hw_ctx && queue->hw_ctx)
+      device->ws->ctx_destroy(queue->hw_ctx);
+}'''
+QC_FINISH_PREVIOUS = '''   radv_queue_state_finish(&queue->state, device);
    if (queue->owns_hw_ctx && queue->hw_ctx)
       device->ws->ctx_destroy(queue->hw_ctx);
    vk_queue_finish(&queue->vk);
@@ -233,8 +244,8 @@ if DRIVER == 'amd':
     patch_once(QC_P, QC_NORMAL_OLD, QC_NORMAL_NEW)
     patch_once(QC_P, QC_INTERNAL_OLD, QC_INTERNAL_NEW)
     patch_once(QC_P, QC_INIT_OLD, QC_INIT_NEW)
-    patch_once(QC_P, QC_FAIL_OLD, QC_FAIL_NEW)
-    patch_once(QC_P, QC_FINISH_OLD, QC_FINISH_NEW)
+    patch_once(QC_P, QC_FAIL_OLD, QC_FAIL_NEW, QC_FAIL_PREVIOUS)
+    patch_once(QC_P, QC_FINISH_OLD, QC_FINISH_NEW, QC_FINISH_PREVIOUS)
     patch_once(QC_P, QC_RING_OLD, QC_RING_NEW)
     patch_once(DH_P, DH_WAIT1_OLD, DH_WAIT1_NEW)
     patch_once(DH_P, DH_WAIT2_OLD, DH_WAIT2_NEW)
