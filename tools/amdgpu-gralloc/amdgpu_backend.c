@@ -251,8 +251,8 @@ extern void drv_add_combinations(struct driver *drv, const uint32_t *formats, ui
 extern void drv_modify_combination(struct driver *drv, uint32_t format,
                                    struct format_metadata *metadata, uint64_t use_flags);
 extern void drv_modify_linear_combinations(struct driver *drv);
-extern int drv_dumb_bo_create_ex(struct bo *bo, uint32_t width, uint32_t height, uint32_t format,
-                                 uint64_t use_flags);
+extern int drv_dumb_bo_create(struct bo *bo, uint32_t width, uint32_t height, uint32_t format,
+                              uint64_t use_flags);
 extern int drv_dumb_bo_destroy(struct bo *bo);
 extern int drv_gem_bo_destroy(struct bo *bo);
 extern int drv_prime_bo_import(struct bo *bo, struct drv_import_fd_data *data);
@@ -493,11 +493,11 @@ static int amdgpu_bo_compute_metadata(struct bo *bo, uint32_t width, uint32_t he
     if (modifiers && count > 0 && !modifier_list_contains(modifiers, count, DRM_FORMAT_MOD_LINEAR))
         return -EINVAL;
 
-    /* Linear metadata (used for BO_USE_TEST_ALLOC and before drv_dumb_bo_create_ex). */
+    /* Linear metadata (used for BO_USE_TEST_ALLOC and before drv_dumb_bo_create). */
     bo->meta.format_modifier = DRM_FORMAT_MOD_LINEAR;
     bo->meta.tiling = 0;
     uint32_t w_aligned = width;
-    if (format == DRM_FORMAT_YVU420_ANDROID)
+    if (format == DRM_FORMAT_YVU420 || format == DRM_FORMAT_YVU420_ANDROID)
         w_aligned = (width + 511u) & ~511u;
     uint32_t stride = drv_stride_from_format(format, w_aligned, 0);
     stride = (stride + 255u) & ~255u;
@@ -507,8 +507,11 @@ static int amdgpu_bo_compute_metadata(struct bo *bo, uint32_t width, uint32_t he
 static int amdgpu_bo_create_from_metadata(struct bo *bo) {
     if (bo->meta.format_modifier == DRM_FORMAT_MOD_LINEAR) {
         bo->priv = NULL;
-        return drv_dumb_bo_create_ex(bo, bo->meta.width, bo->meta.height, bo->meta.format,
-                                     bo->meta.use_flags);
+        uint32_t w_aligned = bo->meta.width;
+        if (bo->meta.format == DRM_FORMAT_YVU420 || bo->meta.format == DRM_FORMAT_YVU420_ANDROID)
+            w_aligned = (w_aligned + 511u) & ~511u;
+        return drv_dumb_bo_create(bo, w_aligned, bo->meta.height, bo->meta.format,
+                                  bo->meta.use_flags);
     }
 
     /* Real GPU-tiled allocation via DRM_IOCTL_AMDGPU_GEM_CREATE + DRM_IOCTL_AMDGPU_GEM_METADATA. */

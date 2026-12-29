@@ -43,7 +43,7 @@ void drv_add_combination(void) {}
 void drv_add_combinations(void) {}
 void drv_modify_combination(void) {}
 void drv_modify_linear_combinations(void) {}
-void drv_dumb_bo_create_ex(void) {}
+void drv_dumb_bo_create(void) {}
 void drv_dumb_bo_destroy(void) {}
 void drv_gem_bo_destroy(void) {}
 void drv_prime_bo_import(void) {}

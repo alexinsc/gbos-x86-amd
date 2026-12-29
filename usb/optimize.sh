@@ -399,6 +399,11 @@ elif [ "$(getprop persist.gbos.anim_restored)" != 1 ]; then
     settings put global animator_duration_scale 1 2>/dev/null
     setprop persist.gbos.anim_restored 1 2>/dev/null
 fi
+if [ "$(getprop persist.gbos.resizable_reset)" != 1 ]; then
+    # One-time clear of the persisted force_resizable_activities=1 previously set by gbos_skip_setup.
+    settings delete global force_resizable_activities 2>/dev/null
+    setprop persist.gbos.resizable_reset 1 2>/dev/null
+fi
 
 # ==============================================================================
 # 3. SWAP: left alone. Google's zram swap and vm sysctls stay; turning zram off would mean more lmkd kills on 8 GB.

@@ -219,6 +219,131 @@ VA_CTX_NEW = '''      max_supported_height = drv->vscreen->pscreen->get_video_pa
           picture_width > max_supported_width || picture_height > max_supported_height)
          return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;'''
 
+# RADV (-Dandroid-stub=true excludes IMapper5): preserve explicit BT.601 from gralloc0,
+# mark missing/unspecified dataspace as UNDEFINED, and let vk_android.c pick BT.2020 for
+# P010/P210, BT.709 for HD+ (>=1280x720), and BT.601 for SD.
+UGC_P = 'src/util/u_gralloc/u_gralloc_cros_api.c'
+UGC_FALLBACK_OLD = '''      *out = (struct u_gralloc_buffer_color_info){
+         .yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601,'''
+UGC_FALLBACK_NEW = '''      *out = (struct u_gralloc_buffer_color_info){
+         .yuv_color_space = __DRI_YUV_COLOR_SPACE_UNDEFINED,'''
+
+UGC_SWITCH_OLD = '''   case DATASPACE_STANDARD_BT601_625:
+   case DATASPACE_STANDARD_BT601_625_UNADJUSTED:
+   case DATASPACE_STANDARD_BT601_525:
+   case DATASPACE_STANDARD_BT601_525_UNADJUSTED:
+   default:
+      out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601;
+      break;'''
+UGC_SWITCH_NEW = '''   case DATASPACE_STANDARD_BT601_625:
+   case DATASPACE_STANDARD_BT601_625_UNADJUSTED:
+   case DATASPACE_STANDARD_BT601_525:
+   case DATASPACE_STANDARD_BT601_525_UNADJUSTED:
+      out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601;
+      break;
+   default:
+      out->yuv_color_space = __DRI_YUV_COLOR_SPACE_UNDEFINED;
+      break;'''
+
+UG_P = 'src/util/u_gralloc/u_gralloc.c'
+UG_DEFAULT_OLD = '''   *out = (struct u_gralloc_buffer_color_info){
+      .yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601,'''
+UG_DEFAULT_NEW = '''   *out = (struct u_gralloc_buffer_color_info){
+      .yuv_color_space = __DRI_YUV_COLOR_SPACE_UNDEFINED,'''
+
+VKA_P = 'src/vulkan/runtime/vk_android.c'
+VKA_DEFAULT_OLD = '''   case __DRI_YUV_COLOR_SPACE_ITU_REC2020:
+      p->suggestedYcbcrModel = VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_2020;
+      break;
+   default:
+      break;'''
+VKA_DEFAULT_NEW = '''   case __DRI_YUV_COLOR_SPACE_ITU_REC2020:
+      p->suggestedYcbcrModel = VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_2020;
+      break;
+   default:
+      if (info.drm_fourcc == DRM_FORMAT_P010 || info.drm_fourcc == DRM_FORMAT_P210)
+         p->suggestedYcbcrModel = VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_2020;
+      else if (desc.width >= 1280 || desc.height >= 720)
+         p->suggestedYcbcrModel = VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_709;
+      else
+         p->suggestedYcbcrModel = VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_601;
+      break;'''
+
+# VA-API decode: sync template/decoder dimensions from parsed picture headers for VP9, H.264,
+# and HEVC before codec creation so clamped 64x64 dummy contexts never init a tiny DPB/level.
+VA_DEC_P = 'src/gallium/frontends/va/decode.c'
+VA_DEC_OLD = '''   /* Create the decoder once max_references is known. */
+   if (!context->decoder) {
+      if (!context->target)
+         return VA_STATUS_ERROR_INVALID_CONTEXT;
+
+      if (format == PIPE_VIDEO_FORMAT_MPEG4_AVC)
+         context->templat.level = u_get_h264_level(context->templat.width,
+            context->templat.height, &context->templat.max_references);
+
+      context->decoder = drv->pipe->create_video_codec(drv->pipe,
+         &context->templat);
+
+      if (!context->decoder)
+         return VA_STATUS_ERROR_ALLOCATION_FAILED;
+
+      pipe_reference_init(&context->decoder->reference, 1);
+      context->needs_begin_frame = true;
+   }
+
+   if (format == PIPE_VIDEO_FORMAT_VP9) {
+      context->decoder->width =
+         context->desc.vp9.picture_parameter.frame_width;
+      context->decoder->height =
+         context->desc.vp9.picture_parameter.frame_height;
+   }'''
+VA_DEC_NEW = '''   /* Sync template/decoder dimensions from parsed picture headers before codec creation
+    * (avoids 64x64 DPB / Level 1.0 init when vlVaCreateContext clamped dummy dimensions). */
+   uint32_t pic_w = 0, pic_h = 0;
+   if (format == PIPE_VIDEO_FORMAT_VP9) {
+      pic_w = context->desc.vp9.picture_parameter.frame_width;
+      pic_h = context->desc.vp9.picture_parameter.frame_height;
+   } else if (format == PIPE_VIDEO_FORMAT_MPEG4_AVC &&
+              context->desc.h264.pps && context->desc.h264.pps->sps) {
+      pic_w = (context->desc.h264.pps->sps->pic_width_in_mbs_minus1 + 1u) * 16u;
+      pic_h = (context->desc.h264.pps->sps->pic_height_in_mbs_minus1 + 1u) * 16u;
+   } else if (format == PIPE_VIDEO_FORMAT_HEVC &&
+              context->desc.h265.pps && context->desc.h265.pps->sps) {
+      pic_w = context->desc.h265.pps->sps->pic_width_in_luma_samples;
+      pic_h = context->desc.h265.pps->sps->pic_height_in_luma_samples;
+   }
+   if (pic_w > context->templat.width)
+      context->templat.width = pic_w;
+   if (pic_h > context->templat.height)
+      context->templat.height = pic_h;
+
+   /* Create the decoder once max_references is known. */
+   if (!context->decoder) {
+      if (!context->target)
+         return VA_STATUS_ERROR_INVALID_CONTEXT;
+
+      if (format == PIPE_VIDEO_FORMAT_MPEG4_AVC)
+         context->templat.level = u_get_h264_level(context->templat.width,
+            context->templat.height, &context->templat.max_references);
+
+      context->decoder = drv->pipe->create_video_codec(drv->pipe,
+         &context->templat);
+
+      if (!context->decoder)
+         return VA_STATUS_ERROR_ALLOCATION_FAILED;
+
+      pipe_reference_init(&context->decoder->reference, 1);
+      context->needs_begin_frame = true;
+   }
+
+   if (pic_w > 0 && pic_h > 0 &&
+       (format == PIPE_VIDEO_FORMAT_VP9 ||
+        format == PIPE_VIDEO_FORMAT_MPEG4_AVC ||
+        format == PIPE_VIDEO_FORMAT_HEVC)) {
+      context->decoder->width = pic_w;
+      context->decoder->height = pic_h;
+   }'''
+
 def patch_once(path, old, new, previous=None):
     source = open(path).read()
     if new in source:
@@ -249,7 +374,12 @@ if DRIVER == 'amd':
     patch_once(QC_P, QC_RING_OLD, QC_RING_NEW)
     patch_once(DH_P, DH_WAIT1_OLD, DH_WAIT1_NEW)
     patch_once(DH_P, DH_WAIT2_OLD, DH_WAIT2_NEW)
+    patch_once(UGC_P, UGC_FALLBACK_OLD, UGC_FALLBACK_NEW)
+    patch_once(UGC_P, UGC_SWITCH_OLD, UGC_SWITCH_NEW)
+    patch_once(UG_P, UG_DEFAULT_OLD, UG_DEFAULT_NEW)
+    patch_once(VKA_P, VKA_DEFAULT_OLD, VKA_DEFAULT_NEW)
 elif DRIVER == 'vaapi':
     patch_once(VA_CTX_P, VA_CTX_OLD, VA_CTX_NEW)
+    patch_once(VA_DEC_P, VA_DEC_OLD, VA_DEC_NEW)
 else:
     print('no patches for', DRIVER)
