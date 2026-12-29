@@ -37,9 +37,9 @@ fi
 # 1b. live sepolicy rules module: loaded automatically by ksud post-fs-data.
 if [ "$SEPOLICY" = 0 ]; then
   if [ -d /data/adb/modules/gbos_sepolicy ]; then
-    rm -rf /data/adb/modules/gbos_sepolicy && say "sepolicy module removed (KSU_SEPOLICY=0)"
+    rm -rf /data/adb/modules/gbos_sepolicy && say "sepolicy module removed (GBOS_SEPOLICY=0)"
   else
-    say "sepolicy module disabled (KSU_SEPOLICY=0)"
+    say "sepolicy module disabled (GBOS_SEPOLICY=0)"
   fi
 elif [ -f $G/ksu/sepolicy.rule ]; then
   mkdir -p /data/adb/modules/gbos_sepolicy

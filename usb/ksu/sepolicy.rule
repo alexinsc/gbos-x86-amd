@@ -6,8 +6,8 @@
 
 # 1. Kernel kmsg copier and stick_fat.sh loop (eliminates audit feedback storm)
 allow kernel kmsg_device chr_file { open read write }
-allow kernel vfat dir { getattr open read search }
-allow kernel vfat file { append execute execute_no_trans getattr map open read }
+allow kernel vfat dir { add_name getattr open read search write }
+allow kernel vfat file { append create execute execute_no_trans getattr map open read write }
 allow kernel vfat system { firmware_load }
 allow kernel tmpfs chr_file { getattr open read }
 allow kernel proc_uptime file { getattr open read }
@@ -304,10 +304,24 @@ allow zygote tmpfs file { getattr map open read }
 allow pcc_component tmpfs file { getattr map open read }
 allow bpfloader tmpfs file { getattr map open read }
 
-# 8. MediaCodec and Graphics Composer sysfs
+# 8. MediaCodec, Graphics HALs, and Display/Codec sysfs & vendor_mesa_prop
 allow mediacodec sysfs dir { getattr open read search }
 allow mediacodec sysfs file { getattr open read }
+allow mediacodec vendor_mesa_prop file { getattr map open read }
+allow hal_graphics_composer_default sysfs dir { getattr open read search }
 allow hal_graphics_composer_default sysfs file { getattr open read write }
+allow hal_graphics_composer_default vendor_mesa_prop file { getattr map open read }
+allow hal_graphics_allocator_default sysfs dir { getattr open read search }
+allow hal_graphics_allocator_default sysfs file { getattr open read }
+allow hal_graphics_allocator_default vendor_mesa_prop file { getattr map open read }
+allow surfaceflinger sysfs dir { getattr open read search }
+allow surfaceflinger sysfs file { getattr open read }
+allow gpuservice sysfs dir { getattr open read search }
+allow gpuservice sysfs file { getattr open read }
+allow bootanim sysfs dir { getattr open read search }
+allow bootanim sysfs file { getattr open read }
+allow mediaswcodec sysfs dir { getattr open read search }
+allow mediaswcodec sysfs file { getattr open read }
 
 # 9. Desktop Charge Control HAL and platform_app IPC
 allow hal_desktop_charge_control_default sysfs dir { getattr open read search }
@@ -335,14 +349,47 @@ allow shell iw_vendor_exec file { execute execute_no_trans getattr map open read
 allow shell shell capability { chown dac_override dac_read_search fowner fsetid net_admin sys_module sys_nice }
 allow shell shell netlink_generic_socket { bind create getattr read setopt write }
 allow shell kmsg_device chr_file { open read write }
-dontaudit shell property_type file { getattr map open }
+dontaudit shell property_type file { getattr map open read }
+allow shell vendor_power_prop file { getattr map open read }
+allow shell sysfs_thermal dir { getattr open read search }
+allow shell sysfs_iio_devices dir { getattr open read search }
 
 # 12. App proc/sysfs noise reduction (dontaudit preserves isolation)
 dontaudit priv_app proc_net file { getattr open }
+dontaudit priv_app proc_stat file { getattr open read }
+dontaudit priv_app fuse lnk_file { create }
+dontaudit priv_app sysfs dir { getattr open read search }
+dontaudit priv_app sysfs file { getattr open read }
+dontaudit system_app sysfs dir { getattr open read search }
+dontaudit system_app sysfs file { getattr open read }
+dontaudit permissioncontroller_app sysfs dir { getattr open read search }
+dontaudit permissioncontroller_app sysfs file { getattr open read }
+dontaudit platform_app sysfs dir { getattr open read search }
+dontaudit platform_app sysfs file { getattr open read }
+dontaudit platform_app_36 sysfs dir { getattr open read search }
+dontaudit platform_app_36 sysfs file { getattr open read }
 dontaudit untrusted_app init dir { search }
 dontaudit untrusted_app init file { getattr open read }
 dontaudit untrusted_app init lnk_file { read }
 dontaudit untrusted_app kernel dir { search }
+dontaudit untrusted_app kernel file { getattr open read }
 dontaudit untrusted_app kernel lnk_file { read }
+dontaudit untrusted_app priv_app dir { search }
+dontaudit untrusted_app priv_app file { getattr open read }
+dontaudit untrusted_app isolated_app dir { search }
+dontaudit untrusted_app isolated_app file { getattr open read }
 dontaudit untrusted_app sysfs dir { open read }
 dontaudit untrusted_app sysfs file { getattr open read }
+dontaudit untrusted_app_34 kernel file { getattr open read }
+dontaudit untrusted_app_34 sysfs dir { getattr open read search }
+dontaudit untrusted_app_34 sysfs file { getattr open read }
+dontaudit untrusted_app_all kernel file { getattr open read }
+dontaudit untrusted_app_all priv_app dir { search }
+dontaudit untrusted_app_all isolated_app dir { search }
+dontaudit untrusted_app_all isolated_app_all dir { search }
+dontaudit untrusted_app_all domain dir { getattr search }
+dontaudit untrusted_app_all domain file { getattr open read }
+dontaudit untrusted_app_all domain lnk_file { read }
+dontaudit gmscore_app domain dir { getattr search }
+dontaudit gmscore_app domain file { getattr open read }
+dontaudit gmscore_app domain lnk_file { read }

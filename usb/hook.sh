@@ -868,9 +868,9 @@ gbos_gpu_enable() {
       _hwcrc=$V/etc/init/hwc3-drm.rc
       _hwcrc_ok=1
       if [ -f "$_hwcrc" ]; then
-        { cat "$_hwcrc"; printf '    seclabel u:r:hal_graphics_composer_default:s0\n'; } > /tmp/hwc3-drm.rc
-        chmod 0644 /tmp/hwc3-drm.rc
-        if mount --bind /tmp/hwc3-drm.rc "$_hwcrc"; then
+        { cat "$_hwcrc"; printf '    seclabel u:r:hal_graphics_composer_default:s0\n'; } > "${GBOS_TMP:-/tmp}/hwc3-drm.rc"
+        chmod 0644 "${GBOS_TMP:-/tmp}/hwc3-drm.rc"
+        if mount --bind "${GBOS_TMP:-/tmp}/hwc3-drm.rc" "$_hwcrc"; then
           log "hook: software rendering: hwc3-drm.rc overridden (seclabel u:r:hal_graphics_composer_default:s0)"
         else
           log "hook: software rendering: hwc3-drm.rc bind FAILED (unmounting patched HWC3 so stock composer starts)"
@@ -889,9 +889,9 @@ gbos_gpu_enable() {
     if gbos_gpu_bind "VA-API (radeonsi over iHD_drv_video.so)" radeonsi_drv_video.so $V/lib64/iHD_drv_video.so "$GBOS_IHD_SHA"; then
       _c2rc=$V/etc/init/android.hardware.media.c2-cros-codecs-service.rc
       if [ -f "$_c2rc" ]; then
-        { cat "$_c2rc"; printf '    setenv LIBVA_DRIVER_NAME iHD\n    setenv AMD_DEBUG novideotiling\n'; } > /tmp/c2-cros-codecs-service.rc
-        chmod 0644 /tmp/c2-cros-codecs-service.rc
-        mount --bind /tmp/c2-cros-codecs-service.rc "$_c2rc" \
+        { cat "$_c2rc"; printf '    setenv LIBVA_DRIVER_NAME iHD\n    setenv AMD_DEBUG novideotiling\n'; } > "${GBOS_TMP:-/tmp}/c2-cros-codecs-service.rc"
+        chmod 0644 "${GBOS_TMP:-/tmp}/c2-cros-codecs-service.rc"
+        mount --bind "${GBOS_TMP:-/tmp}/c2-cros-codecs-service.rc" "$_c2rc" \
           && { GBOS_AMD_VAAPI_ACTIVE=1; log "hook: software rendering: c2-cros-codecs-service.rc overridden (LIBVA_DRIVER_NAME=iHD AMD_DEBUG=novideotiling)"; } \
           || log "hook: software rendering: c2-cros-codecs-service.rc bind FAILED"
       fi
@@ -903,9 +903,9 @@ gbos_gpu_enable() {
                      sched_getparam sched_setparam setpriority getpriority sysinfo uname kcmp statx; do
             grep -q "^${_sc}:" "$_c2sp" || printf '%s: 1\n' "$_sc"
           done
-        } > /tmp/c2-cros-codecs-seccomp_policy
-        chmod 0644 /tmp/c2-cros-codecs-seccomp_policy
-        mount --bind /tmp/c2-cros-codecs-seccomp_policy "$_c2sp" \
+        } > "${GBOS_TMP:-/tmp}/c2-cros-codecs-seccomp_policy"
+        chmod 0644 "${GBOS_TMP:-/tmp}/c2-cros-codecs-seccomp_policy"
+        mount --bind "${GBOS_TMP:-/tmp}/c2-cros-codecs-seccomp_policy" "$_c2sp" \
           && log "hook: software rendering: c2-cros-codecs-seccomp_policy overridden (+radeonsi syscalls)" \
           || log "hook: software rendering: c2-cros-codecs-seccomp_policy bind FAILED"
       fi
@@ -2021,7 +2021,7 @@ service gbos_wmsize /system/bin/wm size $WMSIZE
 # CPU power and temperature, 90 s after boot: cpufreq driver/governor/EPP per policy (gbos_cpu_power in optimize.sh, then Google's
 # powertool), the thermal zones and their temperatures (millidegrees C), the gbos-cpu kernel log lines, the thermal/power properties
 # and what Android's thermal HAL reports. No shell variables here: init reads $ in an .rc line as a property.
-service gbos_powerdiag /system/bin/sh -c "sleep 90; ( grep . /sys/devices/system/cpu/intel_pstate/status /sys/devices/system/cpu/intel_pstate/no_turbo /sys/devices/system/cpu/cpufreq/policy*/scaling_driver /sys/devices/system/cpu/cpufreq/policy*/scaling_governor /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq /sys/class/thermal/thermal_zone*/type /sys/class/thermal/thermal_zone*/temp; echo === AMDGPU DPM ===; grep . /sys/class/drm/card*/device/power_dpm_force_performance_level /sys/class/drm/card*/device/pp_dpm_sclk /sys/class/drm/card*/device/pp_power_profile_mode; echo === PLATFORM PROFILE ===; grep . /sys/class/platform-profile/*/profile /sys/firmware/acpi/platform_profile /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy 2>/dev/null; echo === DISPLAY MODE ===; dumpsys display | grep -E 'mActiveMode|renderFrameRate|mDisplayInfo' | head -n 10; echo === WIFI ===; /vendor/bin/iw reg get 2>/dev/null | head -n 12; /vendor/bin/iw dev wlan0 get power_save 2>/dev/null; /vendor/bin/iw dev wlan0 link 2>/dev/null; cmd wifi status 2>/dev/null | head -n 15; dmesg | grep -E 'gbos-cpu|x86_pkg_temp|amdgpu DPM'; getprop | grep -E 'thermal|powertool|powerhal|gbos'; dumpsys thermalservice ) > /postinstall/gbos/logs/boot-$N/power.txt 2>&1"
+service gbos_powerdiag /system/bin/sh -c "sleep 90; ( grep . /sys/devices/system/cpu/intel_pstate/status /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null; grep . /sys/devices/system/cpu/cpufreq/policy*/scaling_driver /sys/devices/system/cpu/cpufreq/policy*/scaling_governor /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq 2>/dev/null; echo === THERMAL ZONES ===; grep . /sys/class/thermal/thermal_zone*/type /sys/class/thermal/thermal_zone*/temp 2>/dev/null || echo no_thermal_zones; echo === AMDGPU DPM ===; grep . /sys/class/drm/card*/device/power_dpm_force_performance_level /sys/class/drm/card*/device/pp_dpm_sclk /sys/class/drm/card*/device/pp_power_profile_mode 2>/dev/null; echo === PLATFORM PROFILE ===; grep . /sys/class/platform-profile/*/profile /sys/firmware/acpi/platform_profile /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy 2>/dev/null; echo === DISPLAY MODE ===; dumpsys display | grep -E 'DisplayDeviceInfo|mActiveMode|renderFrameRate|mDisplayInfo|refreshRateOverride' | head -n 40; echo === WIFI ===; /vendor/bin/iw reg get 2>/dev/null | head -n 12; /vendor/bin/iw dev wlan0 get power_save 2>/dev/null; /vendor/bin/iw dev wlan0 link 2>/dev/null; cmd wifi status 2>/dev/null | head -n 15; dmesg | grep -E 'gbos-cpu|x86_pkg_temp|amdgpu DPM'; getprop | grep -E 'thermal|powertool|powerhal|gbos'; dumpsys thermalservice ) > /postinstall/gbos/logs/boot-$N/power.txt 2>&1"
     user root
     group root
     seclabel u:r:shell:s0
@@ -2312,26 +2312,15 @@ case "${MEDIA_VOL_STEPS:-}" in ''|*[!0-9]*|0) _gbos_vol_steps=;; *) _gbos_vol_st
     echo "persist.sys.sf.disable_blurs=1"
     echo "ro.launcher.blur.appLaunch=0"
     # Hardware cursor & overlay planes:
-    # Intel KMS (i915/xe) has a dedicated hardware cursor plane (plane[44], format AR24).
-    # DO NOT disable overlay/cursor planes on Intel: disabling them forces drm_hwcomposer to
-    # composite the cursor in software via SwiftShader on CPU, pinning all cores at 100% and
-    # causing 3-4s mouse lag and ANRs. Non-Intel software rendering (e.g. AMD without overlay caps)
-    # stays on the primary plane.
-    is_intel_drm=0
-    if gbos_gpu_cards 2>/dev/null | grep -qE " (i915|xe)$"; then
-      is_intel_drm=1
-    fi
+    # ro.vendor.hwc.use_overlay_planes=false skips only DRM_PLANE_TYPE_OVERLAY (type 0);
+    # hwc3-service.drm still binds DRM_PLANE_TYPE_CURSOR (type 2) and PRIMARY (type 1) on both Intel and AMD.
+    # vendor.hwc.drm.use_overlay_planes does not exist in Google's binary, and
+    # vendor.hwc.drm.scale_with_gpu is write-only (unread ResourceManager+0x30).
     if [ "${GBOS_AMD_OVERLAYS_ACTIVE:-0}" = 1 ]; then
       echo "ro.vendor.hwc.use_overlay_planes=true"
       echo "vendor.hwc.drm.scale_with_gpu=0"
-    elif [ "$is_intel_drm" = 1 ] || [ "${GPU_VK:-}" = radv ]; then
-      echo "ro.vendor.hwc.use_overlay_planes=true"
-      echo "vendor.hwc.drm.use_overlay_planes=0"
-      echo "vendor.hwc.drm.scale_with_gpu=1"
     else
       echo "ro.vendor.hwc.use_overlay_planes=false"
-      echo "vendor.hwc.drm.use_overlay_planes=0"
-      echo "vendor.hwc.drm.scale_with_gpu=1"
     fi
     # Google's vendor build.prop has vendor.hwc.drm.enable_color_pipeline=true: drm_hwcomposer then sets the DRM COLOR_PIPELINE client
     # cap and rejects every plane without a COLOR_PIPELINE property ("Plane[N] does not support COLOR_PIPELINE. Rejecting", then

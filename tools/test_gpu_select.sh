@@ -12,7 +12,7 @@ fails=0; n=0
 log() { echo "$*" >> "$T/log"; }
 sleep() { :; }
 mount() { echo "$*" >> "$T/mounts"; return ${MOUNT_RC:-0}; }
-sha256sum() { case "$1" in */libminigbm_gralloc.so) echo "${FAKE_GRALLOC_SHA:-d48536951fd0e9643e71a5c8843e90833ce3e212e182782185470e2fbbfad673}  $1";; */libgbm.so) echo "${FAKE_LIBGBM_SHA:-64a0f2537a5917822cb3f538dc74229e7ccf4ca45a30265bb97f742678ba294e}  $1";; */vulkan.intel.so) echo "${FAKE_VK_SHA:-5c687450523ea9ed9e8d4d9cc98ef4fef6c8d592d46db4bf425ad571dc6f7c73}  $1";; *) command sha256sum "$@" 2>/dev/null || shasum -a 256 "$@";; esac; }
+sha256sum() { case "$1" in */libminigbm_gralloc.so) echo "${FAKE_GRALLOC_SHA:-d48536951fd0e9643e71a5c8843e90833ce3e212e182782185470e2fbbfad673}  $1";; */libgbm.so) echo "${FAKE_LIBGBM_SHA:-64a0f2537a5917822cb3f538dc74229e7ccf4ca45a30265bb97f742678ba294e}  $1";; */vulkan.intel.so) echo "${FAKE_VK_SHA:-5c687450523ea9ed9e8d4d9cc98ef4fef6c8d592d46db4bf425ad571dc6f7c73}  $1";; */android.hardware.composer.hwc3-service.drm) echo "691171eadb61519abbe34c40796a03e8904f399ce66b5c944da04731679fb371  $1";; */iHD_drv_video.so) echo "df201109d84aa6b66a8349a862aed4aac1fc3bc122cd2df337441088a996c68c  $1";; *) command sha256sum "$@" 2>/dev/null || shasum -a 256 "$@";; esac; }
 . "$T/block.sh"
 
 # fake sysfs: $1 = list of "cardN:driver" ("none" = unbound), $2 = list of "vendor:class" PCI devices
@@ -109,6 +109,35 @@ mk "card0:i915" "$INTEL_HSW"; SYSFS=$T/sys; GPU_VULKAN=swiftshader; rv "Haswell,
 mk "card0:amdgpu" "$AMD"; SYSFS=$T/sys; rv "amdgpu with RADV and hasvk on the stick" radv; gv "amdgpu, RADV" radv
 mk "card0:i915" "$INTEL_HSW"; SYSFS=$T/sys; FAKE_VK_SHA=deadbeef; rv "Haswell, unknown vulkan.intel.so" none; gv "nothing bound" none; unset FAKE_VK_SHA
 rm $G/patched/vulkan.hasvk.so
+
+# gbos_gpu_enable must honor custom GBOS_TMP (no hardcoded /tmp/hwc3-drm.rc or /tmp/c2-cros-codecs-*)
+n=$((n+1))
+if grep -qE '(>|--bind) /tmp/(hwc3-drm\.rc|c2-cros-codecs-)' "$T/block.sh"; then
+  echo "FAIL gbos_gpu_enable: hardcoded /tmp path found in block.sh"; fails=$((fails+1))
+else
+  echo "ok   gbos_gpu_enable: no hardcoded /tmp/hwc3-drm.rc or /tmp/c2-cros-codecs-*"
+fi
+n=$((n+1))
+rm -f "$T/log" "$T/mounts"
+mkdir -p "$T/custom_tmp" "$NEWROOT/vendor/bin/hw" "$NEWROOT/vendor/etc/init" "$NEWROOT/vendor/etc/seccomp_policy"
+: > "$G/patched/hwc3-service.drm.hdr"; : > "$G/patched/radeonsi_drv_video.so"
+: > "$NEWROOT/vendor/bin/hw/android.hardware.composer.hwc3-service.drm"
+printf 'service vendor.hwcomposer-3 /vendor/bin/hw/android.hardware.composer.hwc3-service.drm\n' > "$NEWROOT/vendor/etc/init/hwc3-drm.rc"
+: > "$NEWROOT/vendor/lib64/iHD_drv_video.so"
+printf 'service vendor.media.c2 /vendor/bin/hw/android.hardware.media.c2-cros-codecs-service\n' > "$NEWROOT/vendor/etc/init/android.hardware.media.c2-cros-codecs-service.rc"
+printf 'read: 1\n' > "$NEWROOT/vendor/etc/seccomp_policy/android.hardware.media.c2-cros-codecs-seccomp_policy"
+(
+  mk "card0:amdgpu" "$AMD"; SYSFS=$T/sys
+  GBOS_TMP="$T/custom_tmp"; HDR_DISPLAY=1; AMD_VAAPI=1; GPU_SW=1; GPU_VULKAN=radv
+  gbos_gpu_enable
+)
+if [ -f "$T/custom_tmp/hwc3-drm.rc" ] && [ -f "$T/custom_tmp/c2-cros-codecs-service.rc" ] && [ -f "$T/custom_tmp/c2-cros-codecs-seccomp_policy" ] && \
+   grep -q "$T/custom_tmp/hwc3-drm.rc" "$T/mounts" && grep -q "$T/custom_tmp/c2-cros-codecs-service.rc" "$T/mounts" && grep -q "$T/custom_tmp/c2-cros-codecs-seccomp_policy" "$T/mounts"; then
+  echo "ok   gbos_gpu_enable: honors custom GBOS_TMP for hwc3-drm.rc and c2-cros-codecs overrides"
+else
+  echo "FAIL gbos_gpu_enable: GBOS_TMP=$T/custom_tmp not honored"; ls -la "$T/custom_tmp" 2>/dev/null; cat "$T/mounts" 2>/dev/null; fails=$((fails+1))
+fi
+rm -rf "$T/custom_tmp" "$G/patched/hwc3-service.drm.hdr" "$G/patched/radeonsi_drv_video.so"
 # the CPU-power line after the block: performance for software rendering, not when hasvk draws
 sed -n '/^CPUPERF=0$/,/^if .*CPUPERF=1; fi$/p' "$HOOK" > "$T/cpuperf.sh"
 cp() { n=$((n+1)); ( GPU_SW=$2; GPU_VK=$3; CPU_PERFORMANCE=0; . "$T/cpuperf.sh"; [ "$CPUPERF" = "$4" ] ) && echo "ok   CPU power: $1 -> $4" || { echo "FAIL CPU power: $1"; fails=$((fails+1)); }; }
@@ -128,12 +157,49 @@ n=$((n+1)); printf 'ro.hwui.use_vulkan=true\nvendor.hwc.drm.enable_color_pipelin
 if [ "$(grep -c '^ro.hwui.use_vulkan=' "$T/out.prop")" = 1 ] && grep -q '^ro.hwui.use_vulkan=false$' "$T/out.prop"; then echo "ok   build.prop: software GPU mode -> ro.hwui.use_vulkan=false (once)"; else echo "FAIL build.prop hwui"; cat "$T/out.prop"; fails=$((fails+1)); fi
 n=$((n+1)); printf 'ro.hwui.use_vulkan=true\n' > "$T/vendor.build.prop"; ( GPU_SW=0; DENSITY=; DEVICE_MODEL=; . "$T/prop.sh" > "$T/out.prop" ) 2>/dev/null
 if grep -q '^ro.hwui.use_vulkan=true$' "$T/out.prop"; then echo "ok   build.prop: Intel keeps ro.hwui.use_vulkan=true"; else echo "FAIL build.prop hwui Intel"; fails=$((fails+1)); fi
-n=$((n+1)); ( GPU_SW=1; DENSITY=; DEVICE_MODEL=; . "$T/prop.sh" > "$T/out.prop" ) 2>/dev/null
-if grep -q '^ro.surface_flinger.default_composition_pixel_format=2$' "$T/out.prop" && grep -q '^vendor.hwc.drm.use_overlay_planes=0$' "$T/out.prop"; then
-  echo "ok   build.prop: software GPU mode -> default_composition_pixel_format=2 and use_overlay_planes=0"
+n=$((n+1)); ( mk "card0:amdgpu" "$AMD"; SYSFS=$T/sys; GPU_SW=1; GPU_VK=radv; GBOS_AMD_OVERLAYS_ACTIVE=0; DENSITY=; DEVICE_MODEL=; . "$T/prop.sh" > "$T/out.prop" ) 2>/dev/null
+if grep -q '^ro.surface_flinger.default_composition_pixel_format=2$' "$T/out.prop" && \
+   grep -q '^ro.vendor.hwc.use_overlay_planes=false$' "$T/out.prop" && \
+   ! grep -q '^vendor.hwc.drm.use_overlay_planes=' "$T/out.prop" && \
+   ! grep -q '^vendor.hwc.drm.scale_with_gpu=1$' "$T/out.prop"; then
+  echo "ok   build.prop: software GPU mode (RADV default) -> pixel_format=2, ro.vendor.hwc.use_overlay_planes=false, no phantom/dead props"
 else
-  echo "FAIL build.prop pixel_format / overlay_planes"; cat "$T/out.prop"; fails=$((fails+1))
+  echo "FAIL build.prop pixel_format / overlay_planes (RADV default)"; cat "$T/out.prop"; fails=$((fails+1))
 fi
+ov_check() { # name cards pci vk active want_ov
+  n=$((n+1)); mk "$2" "$3"; SYSFS=$T/sys
+  ( GPU_SW=1; GPU_VK=$4; GBOS_AMD_OVERLAYS_ACTIVE=$5; DENSITY=; DEVICE_MODEL=; . "$T/prop.sh" > "$T/out.prop" ) 2>/dev/null
+  if grep -q "^ro.vendor.hwc.use_overlay_planes=$6\$" "$T/out.prop" && \
+     ! grep -q '^vendor.hwc.drm.use_overlay_planes=' "$T/out.prop" && \
+     ! grep -q '^vendor.hwc.drm.scale_with_gpu=1$' "$T/out.prop"; then
+    if [ "$5" = 1 ] && grep -q '^vendor.hwc.drm.scale_with_gpu=' "$T/out.prop" && ! grep -q '^vendor.hwc.drm.scale_with_gpu=0$' "$T/out.prop"; then
+      echo "FAIL build.prop overlay ($1): unexpected scale_with_gpu"; cat "$T/out.prop"; fails=$((fails+1))
+    else
+      echo "ok   build.prop overlay: $1 -> ro.vendor.hwc.use_overlay_planes=$6"
+    fi
+  else
+    echo "FAIL build.prop overlay ($1)"; cat "$T/out.prop"; fails=$((fails+1))
+  fi
+}
+ov_check "Intel i915"                "card0:i915"    "$INTEL"     swiftshader 0 false
+ov_check "Intel xe"                  "card0:xe"      "$INTEL"     swiftshader 0 false
+ov_check "Intel hasvk"               "card0:i915"    "$INTEL_HSW" hasvk       0 false
+ov_check "SwiftShader (nouveau)"     "card0:nouveau" "$NV"        swiftshader 0 false
+ov_check "RADV + AMD_HW_OVERLAYS=1"  "card0:amdgpu"  "$AMD"       radv        1 true
+# 2eb20ba 90 Hz OLED glittering fix assertions
+sf_check() { # name vk want_max want_bp
+  n=$((n+1)); ( GPU_SW=1; GPU_VK=$2; DENSITY=; DEVICE_MODEL=; . "$T/prop.sh" > "$T/out.prop" ) 2>/dev/null
+  if grep -q "^ro.surface_flinger.max_frame_buffer_acquired_buffers=$3\$" "$T/out.prop" && \
+     grep -q "^debug.sf.enable_gl_backpressure=$4\$" "$T/out.prop" && \
+     grep -q '^ro.hwui.render_ahead=0$' "$T/out.prop"; then
+    echo "ok   build.prop 2eb20ba ($1): max_acquired=$3 backpressure=$4 render_ahead=0"
+  else
+    echo "FAIL build.prop 2eb20ba ($1)"; cat "$T/out.prop"; fails=$((fails+1))
+  fi
+}
+sf_check "RADV" radv 3 1
+sf_check "hasvk" hasvk 3 1
+sf_check "SwiftShader" swiftshader 2 0
 n=$((n+1)); ( GPU_SW=0; DENSITY=; DEVICE_MODEL=; . "$T/prop.sh" > "$T/out.prop" ) 2>/dev/null
 if ! grep -q '^ro.surface_flinger.default_composition_pixel_format=' "$T/out.prop"; then
   echo "ok   build.prop: Intel stock -> no forced default_composition_pixel_format"

@@ -67,6 +67,7 @@ mkcpu() {
     i=$((i+1))
   done
   CPUFREQ=$T/cpufreq
+  export CPUFREQ KMSG
 }
 state() { # every policy's governor/EPP, de-duplicated
   for p in "$T"/cpufreq/policy*; do echo "$(cat "$p/scaling_governor")/$(cat "$p/energy_performance_preference" 2>/dev/null || echo -)"; done | sort -u | tr '\n' ' '
@@ -121,6 +122,9 @@ mkpt() { # $1 = bat_status, $2 = class_choices ("-" = no class), $3 = class_init
   PSY_ROOT=$T/psy
   PLATFORM_PROFILE_CLASS=$T/pp_class
   PLATFORM_PROFILE_ACPI=$T/pp_acpi
+  POWERTOOL_STATE_DIR=$T/pt_state
+  export PSY_ROOT PLATFORM_PROFILE_CLASS PLATFORM_PROFILE_ACPI POWERTOOL_STATE_DIR PERF_DEBOUNCE_S
+  rm -rf "$POWERTOOL_STATE_DIR"
   PERF_DEBOUNCE_S=0
 }
 pt_epp() { cat "$T/cpufreq/policy0/energy_performance_preference"; }
@@ -193,6 +197,68 @@ mkpt Discharging "-" "-" "-" "-"
 gbos_amd_powertool set-soc-slider balanced 4 2 && ok "powertool missing platform_profile exits 0 cleanly" \
   || bad "powertool missing platform_profile failed"
 
+# Concurrency / stale-timer tests (separate sh processes so each has its own $$)
+mkpt Discharging "quiet balanced performance" balanced "-" "-"
+POWERTOOL_STATE_DIR=$T/pt_conc_1
+rm -rf "$POWERTOOL_STATE_DIR"
+echo "performance" > "$T/pt_prop"
+cat > "$T/pt_run.sh" <<'EOF'
+. "$1"
+getprop() { [ "$1" = vendor.powerhal.socslider ] && cat "$PT_PROP_FILE" 2>/dev/null || echo ""; }
+shift
+gbos_amd_powertool "$@"
+EOF
+PT_PROP_FILE="$T/pt_prop" PERF_DEBOUNCE_S=1 POWERTOOL_STATE_DIR="$POWERTOOL_STATE_DIR" \
+  sh "$T/pt_run.sh" "$T/block.sh" set-soc-slider performance &
+p1=$!
+_w=0
+while [ "$(pt_epp)" != performance ] && [ $_w -lt 50 ]; do sleep 0.05 2>/dev/null || sleep 1; _w=$((_w + 1)); done
+[ "$(pt_epp)" = performance ] || bad "concurrency 1: first performance call never set EPP"
+echo "balanced 1 4" > "$T/pt_prop"
+PT_PROP_FILE="$T/pt_prop" PERF_DEBOUNCE_S=1 POWERTOOL_STATE_DIR="$POWERTOOL_STATE_DIR" \
+  sh "$T/pt_run.sh" "$T/block.sh" set-soc-slider balanced 1 4
+[ "$(pt_epp)" = balance_power ] && [ "$(cat "$T/pp_class/platform-profile-0/profile")" = balanced ] \
+  && ok "concurrency 1: balanced 1 4 applied balance_power + balanced" \
+  || bad "concurrency 1: balanced 1 4 failed: epp=$(pt_epp) pp=$(cat "$T/pp_class/platform-profile-0/profile")"
+sleep 0.1 2>/dev/null || :
+echo "performance" > "$T/pt_prop"
+PT_PROP_FILE="$T/pt_prop" PERF_DEBOUNCE_S=2 POWERTOOL_STATE_DIR="$POWERTOOL_STATE_DIR" \
+  sh "$T/pt_run.sh" "$T/block.sh" set-soc-slider performance &
+p2=$!
+_w=0
+while [ "$(pt_epp)" != performance ] && [ $_w -lt 50 ]; do sleep 0.05 2>/dev/null || sleep 1; _w=$((_w + 1)); done
+wait "$p1"
+[ "$(cat "$T/pp_class/platform-profile-0/profile")" = balanced ] \
+  && ok "concurrency 1: stale first performance timer did NOT write performance prematurely" \
+  || bad "concurrency 1: stale timer wrote $(cat "$T/pp_class/platform-profile-0/profile") prematurely"
+wait "$p2"
+[ "$(cat "$T/pp_class/platform-profile-0/profile")" = performance ] \
+  && ok "concurrency 1: active second performance timer applied performance on completion" \
+  || bad "concurrency 1: second timer failed to apply performance: $(cat "$T/pp_class/platform-profile-0/profile")"
+
+# set-epp and set-governor must serialize via lock WITHOUT cancelling an active performance debounce timer
+mkpt Discharging "quiet balanced performance" balanced "-" "-"
+POWERTOOL_STATE_DIR=$T/pt_conc_2
+rm -rf "$POWERTOOL_STATE_DIR"
+echo "performance" > "$T/pt_prop"
+PT_PROP_FILE="$T/pt_prop" PERF_DEBOUNCE_S=1 POWERTOOL_STATE_DIR="$POWERTOOL_STATE_DIR" \
+  sh "$T/pt_run.sh" "$T/block.sh" set-soc-slider performance &
+p3=$!
+_w=0
+while [ "$(pt_epp)" != performance ] && [ $_w -lt 50 ]; do sleep 0.05 2>/dev/null || sleep 1; _w=$((_w + 1)); done
+PT_PROP_FILE="$T/pt_prop" PERF_DEBOUNCE_S=1 POWERTOOL_STATE_DIR="$POWERTOOL_STATE_DIR" \
+  sh "$T/pt_run.sh" "$T/block.sh" set-epp balance-performance
+PT_PROP_FILE="$T/pt_prop" PERF_DEBOUNCE_S=1 POWERTOOL_STATE_DIR="$POWERTOOL_STATE_DIR" \
+  sh "$T/pt_run.sh" "$T/block.sh" set-governor powersave
+[ "$(pt_epp)" = balance_performance ] && [ "$(cat "$T/cpufreq/policy0/scaling_governor")" = powersave ] \
+  && ok "concurrency 2: set-epp and set-governor applied while performance timer sleeping" \
+  || bad "concurrency 2: set-epp/set-governor failed: epp=$(pt_epp) gov=$(cat "$T/cpufreq/policy0/scaling_governor")"
+wait "$p3"
+[ "$(cat "$T/pp_class/platform-profile-0/profile")" = performance ] \
+  && ok "concurrency 2: active performance debounce NOT cancelled by set-epp/set-governor" \
+  || bad "concurrency 2: active performance debounce was cancelled: pp=$(cat "$T/pp_class/platform-profile-0/profile")"
+[ ! -d "$POWERTOOL_STATE_DIR/lock" ] && ok "concurrency 2: lock directory cleaned up" || bad "concurrency 2: lock dir leaked"
+
 # ---------------------------------------------------------------- thermal HAL config
 block "$U/hook.sh" "thermal HAL config" "end thermal HAL config"
 mktz() { rm -rf "$T/thermal"; i=0; for t in "$@"; do mkdir -p "$T/thermal/thermal_zone$i"; echo "$t" > "$T/thermal/thermal_zone$i/type"; i=$((i+1)); done; THERMAL=$T/thermal; }
@@ -220,6 +286,98 @@ grep -q 'echo "ro.gbos.cpu_performance=1"' "$U/hook.sh" && grep -q 'getprop ro.g
   && ok "ro.gbos.cpu_performance: written by hook.sh, read by optimize.sh" || bad "ro.gbos.cpu_performance wiring"
 grep -q '^    start gbos_powerdiag$' "$U/hook.sh" && grep -q '^service gbos_powerdiag ' "$U/hook.sh" && ok "gbos_powerdiag defined and started" || bad "gbos_powerdiag wiring"
 if sed -n '/^service gbos_powerdiag /p' "$U/hook.sh" | sed 's/boot-\$N//' | grep -q '[$`\\]'; then bad "gbos_powerdiag: \$, \` or \\ in the rc line besides boot-\$N"; else ok "gbos_powerdiag: no runtime shell variable in the rc line"; fi
+_pdiag=$(sed -n '/^service gbos_powerdiag /p' "$U/hook.sh")
+printf '%s\n' "$_pdiag" | grep -q 'head -n 40' && ! printf '%s\n' "$_pdiag" | grep -q 'head -n 10' \
+  && ok "gbos_powerdiag: display grep uses head -n 40 (not head -n 10)" \
+  || bad "gbos_powerdiag: display grep limit wrong"
+printf '%s\n' "$_pdiag" | grep -q '2>/dev/null || echo no_thermal_zones' \
+  && ok "gbos_powerdiag: thermal_zone query redirects stderr and falls back to no_thermal_zones" \
+  || bad "gbos_powerdiag: missing thermal_zone stderr/fallback guard"
+if printf '%s\n' "$_pdiag" | grep -q 'hwmon'; then
+  bad "gbos_powerdiag: unexpected hwmon dump present"
+else
+  ok "gbos_powerdiag: no hwmon dump"
+fi
+
+# ---------------------------------------------------------------- optimize.sh refresh rate (peak_refresh_rate only + stale min_refresh_rate cleanup)
+mkdir -p "$T/mockbin" "$T/settings_db" "$T/empty_cpufreq"
+cat > "$T/mockbin/sleep" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$T/mockbin/getprop" <<'EOF'
+#!/bin/sh
+case "$1" in
+  ro.gbos.perf_tuning|vendor.powertool.init) echo 1;;
+  *) echo "";;
+esac
+EOF
+cat > "$T/mockbin/setprop" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$T/mockbin/am" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$T/mockbin/cmd" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$T/mockbin/sync" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$T/mockbin/pm" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+  "list users")
+    printf 'Users:\n\tUserInfo{0:Owner:4c13}\n\tUserInfo{10:User:410}\n\tUserInfo{12:Other:410}\n'
+    ;;
+esac
+exit 0
+EOF
+cat > "$T/mockbin/dumpsys" <<'EOF'
+#!/bin/sh
+if [ "$1" = display ]; then
+  cat <<'DEND'
+  DisplayDeviceInfo{"Built-in Screen": uniqueId="local:0", 2880 x 1800, modeId 1, renderFrameRate 90.001434, type INTERNAL}
+  DisplayDeviceInfo{"EV2450": uniqueId="local:1", 1920 x 1080, modeId 2, renderFrameRate 60.000000, type EXTERNAL}
+DEND
+fi
+exit 0
+EOF
+cat > "$T/mockbin/settings" <<'EOF'
+#!/bin/sh
+op="${1:-}"; shift
+u=0
+if [ "${1:-}" = --user ]; then u="$2"; shift 2; fi
+ns="${1:-}"; key="${2:-}"; val="${3:-}"
+f="$SETTINGS_DB/u${u}_${ns}_${key}"
+case "$op" in
+  get) [ -f "$f" ] && cat "$f" || echo null;;
+  put) printf '%s\n' "$val" > "$f";;
+  delete) rm -f "$f";;
+esac
+EOF
+chmod 755 "$T/mockbin"/*
+echo "90.0" > "$T/settings_db/u0_system_min_refresh_rate"
+echo "60.0" > "$T/settings_db/u10_system_peak_refresh_rate"
+echo "90.0" > "$T/settings_db/u10_system_min_refresh_rate"
+echo "120.0" > "$T/settings_db/u12_system_peak_refresh_rate"
+echo "60.0" > "$T/settings_db/u12_system_min_refresh_rate"
+
+SETTINGS_DB="$T/settings_db" CPUFREQ="$T/empty_cpufreq" KMSG="$T/kmsg_opt" PATH="$T/mockbin:$PATH" sh "$U/optimize.sh"
+[ "$(cat "$T/settings_db/u0_system_peak_refresh_rate" 2>/dev/null)" = 90.0 ] \
+  && [ "$(cat "$T/settings_db/u10_system_peak_refresh_rate" 2>/dev/null)" = 90.0 ] \
+  && [ "$(cat "$T/settings_db/u12_system_peak_refresh_rate" 2>/dev/null)" = 120.0 ] \
+  && ok "optimize.sh: peak_refresh_rate set to 90.0 (preserving higher 120.0)" \
+  || bad "optimize.sh: peak_refresh_rate mismatch (u0=$(cat "$T/settings_db/u0_system_peak_refresh_rate" 2>/dev/null) u10=$(cat "$T/settings_db/u10_system_peak_refresh_rate" 2>/dev/null) u12=$(cat "$T/settings_db/u12_system_peak_refresh_rate" 2>/dev/null))"
+[ ! -e "$T/settings_db/u0_system_min_refresh_rate" ] \
+  && [ ! -e "$T/settings_db/u10_system_min_refresh_rate" ] \
+  && [ "$(cat "$T/settings_db/u12_system_min_refresh_rate" 2>/dev/null)" = 60.0 ] \
+  && ok "optimize.sh: stale min_refresh_rate >= 85 deleted (u0, u10) and 60.0 preserved (u12)" \
+  || bad "optimize.sh: min_refresh_rate cleanup failed"
 for f in "$U/install.sh:^FILES=" "$HERE/deploy_stick.sh:^for f in hook.sh" "$HERE/make_gbos86_image.sh:^for f in hook.sh" "$HERE/install_dualboot.sh:^for f in hook.sh"; do
   file=${f%%:*}; pat=${f#*:}
   grep "$pat" "$file" | grep -qw optimize.sh && ok "optimize.sh shipped by ${file##*/}" || bad "optimize.sh missing from ${file##*/} ($pat)"

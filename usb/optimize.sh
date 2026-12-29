@@ -76,6 +76,101 @@ gbos_amd_powertool() {
     _pt_pp_class="${PLATFORM_PROFILE_CLASS:-/sys/class/platform-profile}"
     _pt_pp_acpi="${PLATFORM_PROFILE_ACPI:-/sys/firmware/acpi}"
     _pt_perf_debounce="${PERF_DEBOUNCE_S:-3}"
+    if [ -n "${POWERTOOL_STATE_DIR:-}" ]; then
+        _pt_state="$POWERTOOL_STATE_DIR"
+    elif [ -d /data/local/tmp ] && [ -w /data/local/tmp ]; then
+        _pt_state="/data/local/tmp/.gbos_powertool"
+    else
+        _pt_state="${TMPDIR:-/tmp}/.gbos_powertool"
+    fi
+    _pt_locked=0
+    _pt_saved_traps=
+    _pt_pid=${BASHPID:-$$}
+
+    _pt_unlock() {
+        [ "$_pt_locked" = 1 ] || return 0
+        _pt_locked=0
+        if [ "$(cat "$_pt_state/lock/pid" 2>/dev/null)" = "$_pt_pid" ]; then
+            rm -f "$_pt_state/lock/pid" 2>/dev/null
+            rmdir "$_pt_state/lock" 2>/dev/null || true
+        fi
+        trap - EXIT HUP INT TERM 2>/dev/null || true
+        [ -n "$_pt_saved_traps" ] && eval "$_pt_saved_traps" 2>/dev/null || true
+        _pt_saved_traps=
+    }
+
+    _pt_lock() {
+        mkdir -p "$_pt_state" 2>/dev/null || return 1
+        _pt_pid=${BASHPID:-$$}
+        if [ -n "${BASHPID:-}" ] && [ "$BASHPID" != "$$" ]; then
+            _pt_saved_traps=
+        else
+            _pt_saved_traps=$(trap)
+        fi
+        trap '_pt_unlock' EXIT
+        trap '_pt_unlock; exit 129' HUP
+        trap '_pt_unlock; exit 130' INT
+        trap '_pt_unlock; exit 143' TERM
+        _pt_tries=0
+        _pt_init_wait=0
+        while ! mkdir "$_pt_state/lock" 2>/dev/null; do
+            _pt_tries=$((_pt_tries + 1))
+            _lpid=$(cat "$_pt_state/lock/pid" 2>/dev/null || true)
+            case "$_lpid" in
+                ''|*[!0-9]*)
+                    # Lock holder may still be initializing lock/pid; wait before breaking.
+                    _pt_init_wait=$((_pt_init_wait + 1))
+                    if [ "$_pt_init_wait" -ge 20 ]; then
+                        if [ ! -s "$_pt_state/lock/pid" ]; then
+                            mv "$_pt_state/lock" "$_pt_state/lock.stale.$_pt_pid" 2>/dev/null \
+                                && rm -rf "$_pt_state/lock.stale.$_pt_pid" 2>/dev/null
+                        fi
+                        _pt_init_wait=0
+                        continue
+                    fi
+                    ;;
+                *)
+                    _pt_init_wait=0
+                    if ! kill -0 "$_lpid" 2>/dev/null && [ ! -d "/proc/$_lpid" ]; then
+                        _cur_lpid=$(cat "$_pt_state/lock/pid" 2>/dev/null || true)
+                        if [ "$_cur_lpid" = "$_lpid" ]; then
+                            mv "$_pt_state/lock" "$_pt_state/lock.stale.$_pt_pid" 2>/dev/null \
+                                && rm -rf "$_pt_state/lock.stale.$_pt_pid" 2>/dev/null
+                        fi
+                        continue
+                    fi
+                    ;;
+            esac
+            if [ "$_pt_tries" -ge 100 ]; then
+                mv "$_pt_state/lock" "$_pt_state/lock.stale.$_pt_pid" 2>/dev/null \
+                    && rm -rf "$_pt_state/lock.stale.$_pt_pid" 2>/dev/null
+                _pt_tries=0
+                _pt_init_wait=0
+                continue
+            fi
+            sleep 0.05 2>/dev/null || sleep 1
+        done
+        _pt_locked=1
+        printf '%s\n' "$_pt_pid" > "$_pt_state/lock/pid.tmp" 2>/dev/null \
+            && mv -f "$_pt_state/lock/pid.tmp" "$_pt_state/lock/pid" 2>/dev/null \
+            || printf '%s\n' "$_pt_pid" > "$_pt_state/lock/pid" 2>/dev/null
+        return 0
+    }
+
+    _pt_read_seq() {
+        _cur_seq=$(cat "$_pt_state/seq" 2>/dev/null || true)
+        case "$_cur_seq" in
+            ''|*[!0-9]*) _cur_seq=0 ;;
+        esac
+    }
+
+    _pt_next_seq() {
+        _pt_read_seq
+        _pt_my_seq=$((_cur_seq + 1))
+        printf '%s\n' "$_pt_my_seq" > "$_pt_state/seq.tmp.$$" 2>/dev/null \
+            && mv -f "$_pt_state/seq.tmp.$$" "$_pt_state/seq" 2>/dev/null \
+            || printf '%s\n' "$_pt_my_seq" > "$_pt_state/seq" 2>/dev/null
+    }
 
     _pt_set_epp() {
         _epp_val="$1"
@@ -137,11 +232,17 @@ gbos_amd_powertool() {
 
     case "$1" in
         set-default-power-preference)
+            _pt_lock || return 0
+            _pt_next_seq
             gbos_cpu_power balanced
             _pt_set_platform_profile balanced
+            _pt_unlock
             ;;
         set-platform-profile)
+            _pt_lock || return 0
+            _pt_next_seq
             _pt_set_platform_profile "$2"
+            _pt_unlock
             ;;
         set-soc-slider)
             # Keep amdgpu DPM at kernel "auto" — toggling manual/auto mid-scanout causes
@@ -149,52 +250,88 @@ gbos_amd_powertool() {
             _sl_rest="${2:-}${3:+ $3}${4:+ $4}"
             case "$_sl_rest" in
                 performance)
+                    _pt_lock || return 0
+                    _pt_next_seq
                     _pt_set_epp performance
+                    _pt_unlock
                     # Debounce EC fan/TDP switch so transient 2s LAUNCH boosts do not slam the fan curve.
                     if [ "$_pt_perf_debounce" -gt 0 ] 2>/dev/null; then
                         sleep "$_pt_perf_debounce"
                     fi
-                    if [ "$(getprop vendor.powerhal.socslider 2>/dev/null)" = performance ]; then
+                    _pt_lock || return 0
+                    _pt_read_seq
+                    if [ "$_cur_seq" = "$_pt_my_seq" ] && [ "$(getprop vendor.powerhal.socslider 2>/dev/null)" = performance ]; then
                         _pt_set_platform_profile performance
                     fi
+                    _pt_unlock
                     ;;
                 low-power|"balanced 4 2"|"balanced 4"|"balanced 5")
+                    _pt_lock || return 0
+                    _pt_next_seq
                     _pt_set_epp power
                     _pt_set_platform_profile quiet
+                    _pt_unlock
                     ;;
                 "balanced 3")
+                    _pt_lock || return 0
+                    _pt_next_seq
                     _pt_set_epp balance_performance
                     _pt_set_platform_profile performance
+                    _pt_unlock
                     ;;
                 "balanced 1")
+                    _pt_lock || return 0
+                    _pt_next_seq
                     _pt_set_epp balance_performance
                     _pt_set_platform_profile balanced
+                    _pt_unlock
                     ;;
                 balanced|"balanced "*)
+                    _pt_lock || return 0
+                    _pt_next_seq
                     if _pt_on_battery; then
                         _pt_set_epp balance_power
                     else
                         _pt_set_epp balance_performance
                     fi
                     _pt_set_platform_profile balanced
+                    _pt_unlock
                     ;;
             esac
             ;;
         set-epp)
             case "$2" in
-                maximum) _pt_set_epp performance ;;
-                balance-performance) _pt_set_epp balance_performance ;;
-                balance-power) _pt_set_epp balance_power ;;
-                performance|power|default) _pt_set_epp "$2" ;;
+                maximum)
+                    _pt_lock || return 0
+                    _pt_set_epp performance
+                    _pt_unlock
+                    ;;
+                balance-performance)
+                    _pt_lock || return 0
+                    _pt_set_epp balance_performance
+                    _pt_unlock
+                    ;;
+                balance-power)
+                    _pt_lock || return 0
+                    _pt_set_epp balance_power
+                    _pt_unlock
+                    ;;
+                performance|power|default)
+                    _pt_lock || return 0
+                    _pt_set_epp "$2"
+                    _pt_unlock
+                    ;;
             esac
             ;;
         set-governor)
             case "$2" in
                 performance|schedutil|powersave|ondemand)
+                    _pt_lock || return 0
                     for _p in "$_pt_cpufreq"/policy*; do
                         [ -f "$_p/scaling_governor" ] || continue
                         echo "$2" > "$_p/scaling_governor" 2>/dev/null
                     done
+                    _pt_unlock
                     ;;
             esac
             ;;
@@ -345,20 +482,27 @@ if [ "$(getprop ro.gbos.perf_tuning)" = 1 ]; then
     _hz=$(dumpsys display 2>/dev/null | sed -n 's/.*DisplayDeviceInfo{.*renderFrameRate \([0-9]*\)[^0-9].*type INTERNAL.*/\1/p' | head -n 1)
     if [ -n "$_hz" ] && [ "$_hz" -ge 85 ]; then
         for _u in ${_settings_users:-0 10}; do
-            for _rk in peak_refresh_rate min_refresh_rate; do
-                _cur=$(settings get --user "$_u" system "$_rk" 2>/dev/null)
-                _cur_i=${_cur%%.*}
-                case "$_cur_i" in
-                    ""|null)
-                        settings put --user "$_u" system "$_rk" "${_hz}.0" 2>/dev/null
-                        ;;
-                    *[!0-9]*)
-                        ;;
-                    *)
-                        [ "$_cur_i" -lt "$_hz" ] && settings put --user "$_u" system "$_rk" "${_hz}.0" 2>/dev/null
-                        ;;
-                esac
-            done
+            _cur=$(settings get --user "$_u" system peak_refresh_rate 2>/dev/null)
+            _cur_i=${_cur%%.*}
+            case "$_cur_i" in
+                ""|null)
+                    settings put --user "$_u" system peak_refresh_rate "${_hz}.0" 2>/dev/null
+                    ;;
+                *[!0-9]*)
+                    ;;
+                *)
+                    [ "$_cur_i" -lt "$_hz" ] && settings put --user "$_u" system peak_refresh_rate "${_hz}.0" 2>/dev/null
+                    ;;
+            esac
+            _min=$(settings get --user "$_u" system min_refresh_rate 2>/dev/null)
+            _min_i=${_min%%.*}
+            case "$_min_i" in
+                ""|*[!0-9]*)
+                    ;;
+                *)
+                    [ "$_min_i" -ge 85 ] && settings delete --user "$_u" system min_refresh_rate 2>/dev/null
+                    ;;
+            esac
         done
     fi
 fi
