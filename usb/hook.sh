@@ -928,6 +928,86 @@ gbos_amd_gpu_profile() {
 }
 gbos_amd_gpu_profile
 
+# Topology-aware powerhint.json override (PERF_TUNING=1 on >8 CPU threads): Google's lapis powerhint.json
+# hardcodes Intel 8-CPU masks (0-7 / 4-7 / 0-3, ff / f0), leaving CPUs 8-15 unused on 16-thread CPUs, and
+# clamps top-app uclamp.min=75 (keeping clocks elevated when reading/idle).
+gbos_powerhint_tune() {
+  [ "${PERF_TUNING:-0}" = 1 ] || return 0
+  _ph_src=${NEWROOT:-/new}/vendor/etc/powerhint.json
+  [ -f "$_ph_src" ] || return 0
+  _nc=0
+  for _c in /sys/devices/system/cpu/cpu[0-9]*; do
+    [ -d "$_c" ] || continue
+    _cn=${_c##*/cpu}
+    case "$_cn" in ''|*[!0-9]*) continue;; esac
+    _nc=$((_nc + 1))
+  done
+  [ "$_nc" -gt 8 ] && [ "$_nc" -le 31 ] || return 0
+  _last=$((_nc - 1))
+  _half=$((_nc / 2))
+  _lo_end=$((_half - 1))
+  _mask_all=$(printf '%x' $(((1 << _nc) - 1)))
+  _mask_hi=$(printf '%x' $((((1 << _nc) - 1) ^ ((1 << _half) - 1))))
+  _ph_tmp=${GBOS_TMP:-/tmp}/powerhint.json
+  awk -v all="0-${_last}" -v hi="${_half}-${_last}" -v lo="0-${_lo_end}" \
+      -v mall="$_mask_all" -v mhi="$_mask_hi" '
+    /"Name"[[:space:]]*:/ {
+      node = $0
+      sub(/^.*"Name"[[:space:]]*:[[:space:]]*"/, "", node)
+      sub(/".*$/, "", node)
+    }
+    node == "TopAppUclamp" && /"75"/ { gsub(/"75"/, "\"0\"") }
+    node == "SchedLoadBalance" && /"0"/ { gsub(/"0"/, "\"1\"") }
+    {
+      gsub(/"0-7"/, "\"" all "\"")
+      gsub(/"4-7"/, "\"" hi "\"")
+      gsub(/"0-3"/, "\"" lo "\"")
+      gsub(/"ff"/, "\"" mall "\"")
+      gsub(/"f0"/, "\"" mhi "\"")
+      print
+    }
+  ' "$_ph_src" > "$_ph_tmp" || return 0
+  if [ -s "$_ph_tmp" ] && ! cmp -s "$_ph_src" "$_ph_tmp"; then
+    chmod 0644 "$_ph_tmp"
+    if [ "${GBOS_POWERHINT_NO_MOUNT:-0}" = 1 ]; then
+      return 0
+    fi
+    mount --bind "$_ph_tmp" "$_ph_src" \
+      && log "hook: powerhint.json tuned for ${_nc} CPUs (0-${_last}, hi=${_half}-${_last}, uclamp.min=0)" \
+      || log "hook: powerhint.json bind FAILED"
+  fi
+}
+gbos_powerhint_tune
+
+# Native AMD powertool.rc override: Google's /vendor/bin/powertool is Intel-only and exits 1 on every
+# vendor.powerhal.socslider transition (112 failed execs in boot-16). Route those hooks to optimize.sh powertool.
+gbos_amd_powertool_rc() {
+  [ "${GPU_VK:-}" = radv ] && [ "${RADV_CPU_BALANCED:-0}" = 1 ] || return 0
+  _pt_src=${NEWROOT:-/new}/vendor/etc/init/powertool.rc
+  [ -f "$_pt_src" ] || return 0
+  grep -q 'amd-pstate' /sys/devices/system/cpu/cpufreq/policy0/scaling_driver 2>/dev/null || return 0
+  _pt_tmp=${GBOS_TMP:-/tmp}/powertool.rc
+  cat > "$_pt_tmp" <<'EOF'
+on property:sys.boot_completed=1
+    exec u:r:shell:s0 root system -- /system/bin/sh /postinstall/gbos/optimize.sh powertool set-default-power-preference
+    setprop vendor.powertool.init 1
+
+on property:vendor.powerhal.governor=*
+    exec_background u:r:shell:s0 root system -- /system/bin/sh /postinstall/gbos/optimize.sh powertool set-governor ${vendor.powerhal.governor}
+
+on property:vendor.powerhal.epp=*
+    exec_background u:r:shell:s0 root system -- /system/bin/sh /postinstall/gbos/optimize.sh powertool set-epp ${vendor.powerhal.epp}
+
+on property:vendor.powerhal.socslider=*
+    exec_background u:r:shell:s0 root system -- /system/bin/sh /postinstall/gbos/optimize.sh powertool set-soc-slider ${vendor.powerhal.socslider}
+EOF
+  chmod 0644 "$_pt_tmp"
+  mount --bind "$_pt_tmp" "$_pt_src" \
+    && log "hook: powertool.rc overridden with AMD CPU/GPU handler (optimize.sh powertool)" \
+    || log "hook: powertool.rc bind FAILED"
+}
+gbos_amd_powertool_rc
+
 # Full CPU speed while Android boots, on every machine. Only for the boot: at boot_completed gbos.rc hands the CPUs back to Google's
 # powertool (optimize.sh cpu balanced, see gbos_cpu_power there), except in software rendering or with CPU_PERFORMANCE=1 in gbos.cfg.
 for _g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
@@ -1272,11 +1352,18 @@ gbos_mt7921_wifi_tuning() {
   case "${WIFI_COUNTRY:-}" in
     [A-Z][A-Z]) _mw_reg="/vendor/bin/iw reg set $WIFI_COUNTRY; " ;;
   esac
-  _mw_cmd="/system/bin/sh -c \"${_mw_reg}/vendor/bin/iw dev wlan0 set power_save off 2>/dev/null; while true; do sleep 15; /vendor/bin/iw dev wlan0 get power_save 2>/dev/null | grep -q 'Power save: on' && /vendor/bin/iw dev wlan0 set power_save off 2>/dev/null; done\""
+  if [ "${MT7921_DISABLE_PS:-0}" = 1 ]; then
+    _mw_cmd="/system/bin/sh -c \"${_mw_reg}/vendor/bin/iw dev wlan0 set power_save off 2>/dev/null; while true; do sleep 15; /vendor/bin/iw dev wlan0 get power_save 2>/dev/null | grep -q 'Power save: on' && /vendor/bin/iw dev wlan0 set power_save off 2>/dev/null; done\""
+    _mw_oneshot=
+  else
+    _mw_cmd="/system/bin/sh -c \"${_mw_reg}/vendor/bin/iw dev wlan0 set power_save on 2>/dev/null || true\""
+    _mw_oneshot="
+    oneshot"
+  fi
   GBOS_MT7921_WIFI_RC="service gbos_mt7921_ps $_mw_cmd
     user root
     group root net_admin
-    seclabel u:r:shell:s0
+    seclabel u:r:shell:s0${_mw_oneshot}
     disabled
 
 on property:init.svc.wpa_supplicant=running
@@ -2107,7 +2194,7 @@ fi
 [ -n "${DEVICE_SERIAL:-}" ] && DROP="$DROP|^ro.serialno=|^ro.boot.serialno="
 case "${MEDIA_VOL_STEPS:-}" in ''|*[!0-9]*|0) _gbos_vol_steps=;; *) _gbos_vol_steps=$MEDIA_VOL_STEPS;; esac
 [ -n "$_gbos_vol_steps" ] && DROP="$DROP|^ro.config.media_vol_steps=|^ro.config.system_vol_steps=|^ro.config.vc_call_vol_steps="
-[ "${PERF_TUNING:-0}" = 1 ] && DROP="$DROP|^ro\.hwui\.texture_cache_size=|^ro\.hwui\.layer_cache_size=|^ro\.hwui\.path_cache_size=|^ro\.hwui\.r_buffer_cache_size=|^ro\.hwui\.gradient_cache_size=|^ro\.hwui\.drop_shadow_cache_size=|^dalvik\.vm\.dex2oat-threads=|^dalvik\.vm\.boot-dex2oat-threads=|^dalvik\.vm\.image-dex2oat-threads=|^dalvik\.vm\.background-dex2oat-threads="
+[ "${PERF_TUNING:-0}" = 1 ] && DROP="$DROP|^ro\.hwui\.texture_cache_size=|^ro\.hwui\.layer_cache_size=|^ro\.hwui\.path_cache_size=|^ro\.hwui\.r_buffer_cache_size=|^ro\.hwui\.gradient_cache_size=|^ro\.hwui\.drop_shadow_cache_size=|^dalvik\.vm\.dex2oat-threads=|^dalvik\.vm\.boot-dex2oat-threads=|^dalvik\.vm\.image-dex2oat-threads=|^dalvik\.vm\.background-dex2oat-threads=|^dalvik\.vm\.inline-max-total-instructions=|^dalvik\.vm\.inline-max-instructions-for-small-method="
 { grep -v -E "$DROP" /new/vendor/build.prop
   if [ "${GBOS_HWC3_HDR_ACTIVE:-0}" = 1 ]; then
     echo "ro.surface_flinger.has_wide_color_display=true"
@@ -2204,10 +2291,11 @@ case "${MEDIA_VOL_STEPS:-}" in ''|*[!0-9]*|0) _gbos_vol_steps=;; *) _gbos_vol_st
       echo "debug.renderengine.vulkan=false"
     fi
     if [ "${RADV_VULKAN_UI:-0}" = 1 ] && [ "${GPU_VK:-}" = radv ]; then
-      # Hardware Vulkan UI on AMD RADV: triple-buffering + render-ahead + GPU backpressure for smooth 90/120 Hz pacing
-      echo "ro.hwui.render_ahead=1"
-      echo "ro.surface_flinger.max_frame_buffer_acquired_buffers=3"
-      echo "debug.sf.enable_gl_backpressure=1"
+      # render_ahead=1 + triple-buffering + GL backpressure added ~22-33 ms of input-to-photon lag vs. Linux Wayland;
+      # Google's stock vendor/build.prop does not set render_ahead=1. Keep frame queue tight for snappy UI response.
+      echo "ro.hwui.render_ahead=0"
+      echo "ro.surface_flinger.max_frame_buffer_acquired_buffers=2"
+      echo "debug.sf.enable_gl_backpressure=0"
     else
       # Reduce frame queue latency: render immediately without 2-frame buffering (SwiftShader / GLES)
       echo "ro.hwui.render_ahead=0"
@@ -2244,6 +2332,8 @@ case "${MEDIA_VOL_STEPS:-}" in ''|*[!0-9]*|0) _gbos_vol_steps=;; *) _gbos_vol_st
     echo "dalvik.vm.boot-dex2oat-threads=12"
     echo "dalvik.vm.image-dex2oat-threads=8"
     echo "dalvik.vm.background-dex2oat-threads=4"
+    echo "dalvik.vm.inline-max-total-instructions=1280"
+    echo "dalvik.vm.inline-max-instructions-for-small-method=5"
   fi
   if [ "${ISA_HOT_PATCHES:-0}" = 1 ]; then
     echo "ro.gbos.isa_hot_patches=1"

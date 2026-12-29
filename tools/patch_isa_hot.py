@@ -5,6 +5,7 @@
   patch_isa_hot.py hwui IN OUT      patch /system/lib64/libhwui.so (4 vpdpwssd + 1 GFNI)
   patch_isa_hot.py libc IN OUT      patch /apex/.../libc.so (1 GFNI in portable_simd_strchr_avx2)
   patch_isa_hot.py linker IN OUT    patch /apex/.../linker64 (2 GFNI p_flags->PROT_* sites)
+  patch_isa_hot.py aac IN OUT       patch /apex/.../libFraunhoferAAC.so (2 GFNI byte>>4 sites)
   patch_isa_hot.py --check KIND IN  verify unpatched/patched status without writing
 
 Every replacement is exact for all reachable inputs and leaves RFLAGS/live registers matching.
@@ -67,7 +68,25 @@ def self_test():
         assert max_abs < (1 << 31), 'possible vpmaddwd saturation!'
     assert 255 * 255 * 2 < (1 << 31), 'possible fn3 saturation!'
 
-    print('SELF_TEST_PASS (hwui/libc/linker all 256/256 byte values + vpmaddwd bounds verified)')
+    # 5. libFraunhoferAAC 0x103745 / 0x103985: vgf2p8affineqb(x, 0x1020408000000000, 0) == (x >> 4)
+    m_shr4 = 0x1020408000000000
+    for x in range(256):
+        want = emu_gf2p8affineqb_byte(x, m_shr4, 0)
+        got = x >> 4
+        if want != got:
+            print('FAIL aac gfni x=0x%02x want=0x%x got=0x%x' % (x, want, got), file=sys.stderr)
+            return 1
+    # Exhaustively verify 16-bit lane (w >> 4) & 0x0f0f == ((hi >> 4) << 8) | (lo >> 4)
+    for w in range(65536):
+        lo = w & 0xff
+        hi = (w >> 8) & 0xff
+        want = ((hi >> 4) << 8) | (lo >> 4)
+        got = (w >> 4) & 0x0f0f
+        if want != got:
+            print('FAIL aac vpsrlw w=0x%04x want=0x%04x got=0x%04x' % (w, want, got), file=sys.stderr)
+            return 1
+
+    print('SELF_TEST_PASS (hwui/libc/linker/aac all byte/word values + vpmaddwd bounds verified)')
     return 0
 
 
@@ -220,7 +239,73 @@ def patch_linker(d, check_only=False):
     return 'patched', bytes(out)
 
 
-PATCHERS = {'hwui': patch_hwui, 'libc': patch_libc, 'linker': patch_linker}
+def patch_aac(d, check_only=False):
+    verify_elf64_x86(d)
+    expected_sha = '563e55c24db2b840885e899b355ee9e2e143c32e07f341dc2f8ba78a61ad2c0f'
+    orig_rx_end = 0x1aa450
+    new_rx_filesz = 0x13a500  # RX p_vaddr=0x70000 -> end=0x1aa500 (same 4K page)
+    mask_va = 0x1aa4e0        # 32-byte aligned 0x0f mask
+    sites = [
+        (0x103745, 0x1aa450, 0x10374b),
+        (0x103985, 0x1aa470, 0x10398b),
+    ]
+    old = bytes.fromhex('c463adcee400')  # vgf2p8affineqb $0x0,%ymm4,%ymm10,%ymm12
+
+    phoff, = struct.unpack_from('<Q', d, 0x20)
+    es, n = struct.unpack_from('<HH', d, 0x36)
+    rx_ph = None
+    for i in range(n):
+        off_ph = phoff + i * es
+        t, fl, off, va, pa, fs, ms, al = struct.unpack_from('<IIQQQQQQ', d, off_ph)
+        if t == 1 and (fl & 1):
+            rx_ph = (off_ph, off, va, fs, ms)
+            break
+    if rx_ph is None:
+        raise ValueError('no RX PT_LOAD found')
+    off_ph, rx_off, rx_va, rx_fs, rx_ms = rx_ph
+
+    if rx_fs == new_rx_filesz and d[mask_va:mask_va + 32] == b'\x0f' * 32 and all(
+            d[va:va + 6] == b'\xe9' + rel32(va + 5, sv) + b'\x90' for va, sv, _ in sites):
+        return 'already_patched', d
+
+    have_sha = hashlib.sha256(bytes(d)).hexdigest()
+    if have_sha != expected_sha:
+        raise ValueError('unexpected libFraunhoferAAC.so sha256 %s (expected %s)' % (have_sha, expected_sha))
+    if rx_va != 0x70000 or rx_va + rx_fs != orig_rx_end:
+        raise ValueError('unexpected RX segment end 0x%x (expected 0x%x)' % (rx_va + rx_fs, orig_rx_end))
+    if not all(b == 0 for b in d[orig_rx_end:rx_va + new_rx_filesz]):
+        raise ValueError('cave area is not zero-filled')
+    matrix, = struct.unpack_from('<Q', d, 0x24f08)
+    if matrix != 0x1020408000000000:
+        raise ValueError('unexpected matrix @0x24f08: 0x%x' % matrix)
+    for va, _, _ in sites:
+        if d[va:va + len(old)] != old:
+            raise ValueError('aac GFNI bytes mismatch @0x%x' % va)
+
+    if check_only:
+        return 'unpatched', d
+
+    out = bytearray(d)
+    # 1. Extend RX PT_LOAD p_filesz and p_memsz to cover stubs + 32-byte 0x0f mask (same 4K page)
+    struct.pack_into('<QQ', out, off_ph + 32, new_rx_filesz, new_rx_filesz)
+    # 2. Write 32-byte 0x0f mask at 0x1aa4e0
+    out[mask_va:mask_va + 32] = b'\x0f' * 32
+    # 3. Emit stubs and jmp patches
+    for va, sv, ret_va in sites:
+        stub = (
+            b'\xc4\xc1\x1d\x71\xd2\x04'                         # vpsrlw $4, %ymm10, %ymm12 (6B)
+            + b'\xc4\x61\x1d\xdb\x25' + rel32(sv + 15, mask_va) # vpand mask(%rip), %ymm12, %ymm12 (9B)
+            + b'\xe9' + rel32(sv + 20, ret_va)                  # jmp ret_va (5B)
+        )
+        assert len(stub) == 20
+        out[sv:sv + len(stub)] = stub
+        jmp = b'\xe9' + rel32(va + 5, sv) + b'\x90'
+        assert len(jmp) == len(old)
+        out[va:va + len(old)] = jmp
+    return 'patched', bytes(out)
+
+
+PATCHERS = {'hwui': patch_hwui, 'libc': patch_libc, 'linker': patch_linker, 'aac': patch_aac}
 
 
 def main():

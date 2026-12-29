@@ -69,6 +69,105 @@ gbos_touchpad_defaults() {
     echo "gbos-touchpad: defaults set:${_set:- none (already set)}" > "${KMSG:-/dev/kmsg}" 2>/dev/null
 }
 # --- end touchpad defaults ---
+# --- AMD powertool handler (replaces Intel-only /vendor/bin/powertool via hook.sh) ---
+gbos_amd_powertool() {
+    _pt_cpufreq="${CPUFREQ:-/sys/devices/system/cpu/cpufreq}"
+    _pt_drm="${DRM_ROOT:-/sys/class/drm}"
+    _pt_psy="${PSY_ROOT:-/sys/class/power_supply}"
+
+    _pt_set_epp() {
+        _epp_val="$1"
+        for _p in "$_pt_cpufreq"/policy*; do
+            [ -f "$_p/energy_performance_preference" ] || continue
+            _gov=$(cat "$_p/scaling_governor" 2>/dev/null)
+            # amd-pstate-epp rejects non-performance EPP while governor is "performance" (EBUSY).
+            if [ "$_epp_val" != performance ] && [ "$_gov" = performance ]; then
+                echo powersave > "$_p/scaling_governor" 2>/dev/null
+            fi
+            echo "$_epp_val" > "$_p/energy_performance_preference" 2>/dev/null
+        done
+    }
+
+    _pt_set_gpu() {
+        _gpu_mode="$1"
+        _gp_dev=
+        for _c in "$_pt_drm"/card[0-9]*; do
+            case ${_c##*/} in card*-*) continue;; esac
+            [ -e "$_c/device/driver" ] || continue
+            _drv=$(readlink "$_c/device/driver" 2>/dev/null); _drv=${_drv##*/}
+            [ "$_drv" = amdgpu ] && { _gp_dev="$_c/device"; break; }
+        done
+        [ -n "$_gp_dev" ] || return 0
+        if [ "$_gpu_mode" = boost ]; then
+            echo manual > "$_gp_dev/power_dpm_force_performance_level" 2>/dev/null
+            echo 1 > "$_gp_dev/pp_power_profile_mode" 2>/dev/null
+        else
+            echo auto > "$_gp_dev/power_dpm_force_performance_level" 2>/dev/null
+        fi
+    }
+
+    _pt_on_battery() {
+        for _b in "$_pt_psy"/BAT*/status; do
+            [ -f "$_b" ] || continue
+            [ "$(cat "$_b" 2>/dev/null)" = Discharging ] && return 0
+        done
+        return 1
+    }
+
+    case "$1" in
+        set-default-power-preference)
+            gbos_cpu_power balanced
+            _pt_set_gpu auto
+            ;;
+        set-soc-slider)
+            case "$2" in
+                performance)
+                    _pt_set_epp performance
+                    _pt_set_gpu boost
+                    ;;
+                low-power)
+                    _pt_set_epp power
+                    _pt_set_gpu auto
+                    ;;
+                balanced)
+                    if [ "$3" = 1 ] && [ -z "${4:-}" ]; then
+                        _pt_set_epp balance_performance
+                    elif _pt_on_battery; then
+                        _pt_set_epp balance_power
+                    else
+                        _pt_set_epp balance_performance
+                    fi
+                    _pt_set_gpu auto
+                    ;;
+            esac
+            ;;
+        set-epp)
+            case "$2" in
+                maximum) _pt_set_epp performance ;;
+                balance-performance) _pt_set_epp balance_performance ;;
+                balance-power) _pt_set_epp balance_power ;;
+                performance|power|default) _pt_set_epp "$2" ;;
+            esac
+            ;;
+        set-governor)
+            case "$2" in
+                performance|schedutil|powersave|ondemand)
+                    for _p in "$_pt_cpufreq"/policy*; do
+                        [ -f "$_p/scaling_governor" ] || continue
+                        echo "$2" > "$_p/scaling_governor" 2>/dev/null
+                    done
+                    ;;
+            esac
+            ;;
+    esac
+    return 0
+}
+# --- end AMD powertool handler ---
+if [ "$1" = powertool ]; then
+    shift
+    gbos_amd_powertool "$@"
+    exit 0
+fi
 if [ "$1" = touchpad ]; then
     gbos_touchpad_defaults
     exit 0
@@ -199,5 +298,15 @@ for _u in ${_settings_users:-0 10}; do
 done
 
 pm grant --user 10 com.google.ambient.streaming android.permission.ACCESS_LOCAL_NETWORK 2>/dev/null
+
+# Lock native high refresh rate (e.g. 90 Hz OLED) so Android 17's normal=60 category never causes
+# 60-on-90 Hz 2:1 pulldown judder on non-VRR panels.
+if [ "$(getprop ro.gbos.perf_tuning)" = 1 ]; then
+    _hz=$(dumpsys display 2>/dev/null | sed -n 's/.*DisplayDeviceInfo{"Built-in Screen".*renderFrameRate \([0-9]*\).*/\1/p' | head -n 1)
+    if [ -n "$_hz" ] && [ "$_hz" -ge 85 ]; then
+        settings put system peak_refresh_rate "${_hz}.0" 2>/dev/null
+        settings put system min_refresh_rate "${_hz}.0" 2>/dev/null
+    fi
+fi
 
 sync

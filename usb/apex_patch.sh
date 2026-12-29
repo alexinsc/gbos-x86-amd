@@ -29,7 +29,8 @@ done < $M
 if command -v getprop >/dev/null 2>&1 && [ "$(getprop ro.gbos.isa_hot_patches)" = 1 ]; then
   for _spec in \
     "/apex/com.android.runtime/lib64/bionic/libc.so:cb7b088eaf73ea0100a91d4c40052c519bb5809e64e1dd1168604bfeb74bea91:/postinstall/gbos/patched/libc.so" \
-    "/apex/com.android.runtime/bin/linker64:72a818e0c73483b9b6946348d689a5009f8a1fc9067f533f75a4083cc6161856:/postinstall/gbos/patched/linker64"; do
+    "/apex/com.android.runtime/bin/linker64:72a818e0c73483b9b6946348d689a5009f8a1fc9067f533f75a4083cc6161856:/postinstall/gbos/patched/linker64" \
+    "/apex/com.android.media.swcodec/lib64/libFraunhoferAAC.so:563e55c24db2b840885e899b355ee9e2e143c32e07f341dc2f8ba78a61ad2c0f:/postinstall/gbos/patched/libFraunhoferAAC.so"; do
     _t=${_spec%%:*}; _rest=${_spec#*:}; _w=${_rest%%:*}; _p=${_rest#*:}
     [ -f "$_t" ] && [ -f "$_p" ] || continue
     _h=$(sha256sum "$_t" | cut -d' ' -f1)
