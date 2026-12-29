@@ -73,6 +73,9 @@ gbos_touchpad_defaults() {
 gbos_amd_powertool() {
     _pt_cpufreq="${CPUFREQ:-/sys/devices/system/cpu/cpufreq}"
     _pt_psy="${PSY_ROOT:-/sys/class/power_supply}"
+    _pt_pp_class="${PLATFORM_PROFILE_CLASS:-/sys/class/platform-profile}"
+    _pt_pp_acpi="${PLATFORM_PROFILE_ACPI:-/sys/firmware/acpi}"
+    _pt_perf_debounce="${PERF_DEBOUNCE_S:-3}"
 
     _pt_set_epp() {
         _epp_val="$1"
@@ -87,6 +90,43 @@ gbos_amd_powertool() {
         done
     }
 
+    _pt_write_profile() {
+        _pf="$1"
+        _choices="$2"
+        _cands="$3"
+        [ -f "$_pf" ] && [ -w "$_pf" ] && [ -r "$_choices" ] || return 1
+        _want=""
+        for _cand in $_cands; do
+            if grep -qw "$_cand" "$_choices" 2>/dev/null; then
+                _want="$_cand"
+                break
+            fi
+        done
+        [ -n "$_want" ] || return 1
+        _cur=$(cat "$_pf" 2>/dev/null)
+        [ "$_cur" = "$_want" ] && return 0
+        echo "$_want" > "$_pf" 2>/dev/null
+    }
+
+    _pt_set_platform_profile() {
+        case "$1" in
+            quiet) _pp_cands="quiet low-power" ;;
+            balanced) _pp_cands="balanced" ;;
+            performance) _pp_cands="performance balanced-performance" ;;
+            *) return 0 ;;
+        esac
+        _pp_done=0
+        for _pp_pf in "$_pt_pp_class"/platform-profile-*/profile; do
+            [ -f "$_pp_pf" ] || continue
+            if _pt_write_profile "$_pp_pf" "${_pp_pf%/profile}/choices" "$_pp_cands"; then
+                _pp_done=1
+            fi
+        done
+        [ "$_pp_done" = 1 ] && return 0
+        _pt_write_profile "$_pt_pp_acpi/platform_profile" "$_pt_pp_acpi/platform_profile_choices" "$_pp_cands" || true
+        return 0
+    }
+
     _pt_on_battery() {
         for _b in "$_pt_psy"/BAT*/status; do
             [ -f "$_b" ] || continue
@@ -98,6 +138,10 @@ gbos_amd_powertool() {
     case "$1" in
         set-default-power-preference)
             gbos_cpu_power balanced
+            _pt_set_platform_profile balanced
+            ;;
+        set-platform-profile)
+            _pt_set_platform_profile "$2"
             ;;
         set-soc-slider)
             # Keep amdgpu DPM at kernel "auto" — toggling manual/auto mid-scanout causes
@@ -106,12 +150,25 @@ gbos_amd_powertool() {
             case "$_sl_rest" in
                 performance)
                     _pt_set_epp performance
+                    # Debounce EC fan/TDP switch so transient 2s LAUNCH boosts do not slam the fan curve.
+                    if [ "$_pt_perf_debounce" -gt 0 ] 2>/dev/null; then
+                        sleep "$_pt_perf_debounce"
+                    fi
+                    if [ "$(getprop vendor.powerhal.socslider 2>/dev/null)" = performance ]; then
+                        _pt_set_platform_profile performance
+                    fi
                     ;;
-                low-power)
+                low-power|"balanced 4 2"|"balanced 4"|"balanced 5")
                     _pt_set_epp power
+                    _pt_set_platform_profile quiet
+                    ;;
+                "balanced 3")
+                    _pt_set_epp balance_performance
+                    _pt_set_platform_profile performance
                     ;;
                 "balanced 1")
                     _pt_set_epp balance_performance
+                    _pt_set_platform_profile balanced
                     ;;
                 balanced|"balanced "*)
                     if _pt_on_battery; then
@@ -119,6 +176,7 @@ gbos_amd_powertool() {
                     else
                         _pt_set_epp balance_performance
                     fi
+                    _pt_set_platform_profile balanced
                     ;;
             esac
             ;;
@@ -166,6 +224,7 @@ _w=0
 while [ "$(getprop vendor.powertool.init)" != 1 ] && [ $_w -lt 15 ]; do sleep 1; _w=$((_w + 1)); done
 if [ "$(getprop ro.gbos.cpu_performance)" = 1 ]; then
     gbos_cpu_power performance
+    gbos_amd_powertool set-platform-profile performance
 else
     gbos_cpu_power guard
 fi

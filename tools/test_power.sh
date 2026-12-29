@@ -102,6 +102,97 @@ grep -q '^gbos-cpu: balanced: 3 cpufreq policies: intel_pstate powersave/balance
 rm -rf "$T/cpufreq"; mkdir -p "$T/cpufreq"; gbos_cpu_power balanced
 grep -q '^gbos-cpu: balanced: 0 cpufreq policies' "$KMSG" && ok "no cpufreq at all: nothing written, logged" || bad "no cpufreq: '$(cat "$KMSG")'"
 
+# ---------------------------------------------------------------- AMD powertool + platform_profile
+block "$U/optimize.sh" "AMD powertool handler" "end AMD powertool handler"
+mkpt() { # $1 = bat_status, $2 = class_choices ("-" = no class), $3 = class_init, $4 = acpi_choices ("-" = no acpi), $5 = acpi_init
+  rm -rf "$T/pp_class" "$T/pp_acpi" "$T/psy"
+  mkcpu amd-pstate-epp powersave balance_performance "$PST" 2
+  mkdir -p "$T/psy/BAT0" "$T/pp_class" "$T/pp_acpi"
+  echo "$1" > "$T/psy/BAT0/status"
+  if [ "$2" != - ]; then
+    mkdir -p "$T/pp_class/platform-profile-0"
+    echo "$2" > "$T/pp_class/platform-profile-0/choices"
+    echo "$3" > "$T/pp_class/platform-profile-0/profile"
+  fi
+  if [ "$4" != - ]; then
+    echo "$4" > "$T/pp_acpi/platform_profile_choices"
+    echo "$5" > "$T/pp_acpi/platform_profile"
+  fi
+  PSY_ROOT=$T/psy
+  PLATFORM_PROFILE_CLASS=$T/pp_class
+  PLATFORM_PROFILE_ACPI=$T/pp_acpi
+  PERF_DEBOUNCE_S=0
+}
+pt_epp() { cat "$T/cpufreq/policy0/energy_performance_preference"; }
+pt_getprop_val=""
+getprop() { [ "$1" = vendor.powerhal.socslider ] && echo "$pt_getprop_val" || echo ""; }
+
+mkpt Discharging "quiet balanced performance" performance "-" "-"
+gbos_amd_powertool set-default-power-preference
+[ "$(pt_epp)" = balance_performance ] && [ "$(cat "$T/pp_class/platform-profile-0/profile")" = balanced ] \
+  && ok "powertool set-default-power-preference -> balance_performance + balanced" \
+  || bad "powertool set-default-power-preference: epp=$(pt_epp) pp=$(cat "$T/pp_class/platform-profile-0/profile")"
+
+mkpt Discharging "quiet balanced performance" balanced "-" "-"
+gbos_amd_powertool set-soc-slider balanced 4 2
+[ "$(pt_epp)" = power ] && [ "$(cat "$T/pp_class/platform-profile-0/profile")" = quiet ] \
+  && ok "powertool balanced 4 2 (LOW_POWER) -> power + quiet" \
+  || bad "powertool balanced 4 2: epp=$(pt_epp) pp=$(cat "$T/pp_class/platform-profile-0/profile")"
+
+mkpt Discharging "quiet balanced performance" balanced "-" "-"
+gbos_amd_powertool set-soc-slider low-power
+[ "$(pt_epp)" = power ] && [ "$(cat "$T/pp_class/platform-profile-0/profile")" = quiet ] \
+  && ok "powertool low-power -> power + quiet" \
+  || bad "powertool low-power: epp=$(pt_epp) pp=$(cat "$T/pp_class/platform-profile-0/profile")"
+
+mkpt Discharging "low-power balanced performance" balanced "-" "-"
+gbos_amd_powertool set-soc-slider balanced 4 2
+[ "$(pt_epp)" = power ] && [ "$(cat "$T/pp_class/platform-profile-0/profile")" = low-power ] \
+  && ok "powertool balanced 4 2 fallback -> low-power" \
+  || bad "powertool balanced 4 2 fallback: epp=$(pt_epp) pp=$(cat "$T/pp_class/platform-profile-0/profile")"
+
+mkpt Discharging "quiet balanced performance" balanced "-" "-"
+gbos_amd_powertool set-soc-slider balanced 3
+[ "$(pt_epp)" = balance_performance ] && [ "$(cat "$T/pp_class/platform-profile-0/profile")" = performance ] \
+  && ok "powertool balanced 3 (GAME) -> balance_performance + performance" \
+  || bad "powertool balanced 3: epp=$(pt_epp) pp=$(cat "$T/pp_class/platform-profile-0/profile")"
+
+mkpt Discharging "quiet balanced performance" quiet "-" "-"
+gbos_amd_powertool set-soc-slider balanced 1 4
+[ "$(pt_epp)" = balance_power ] && [ "$(cat "$T/pp_class/platform-profile-0/profile")" = balanced ] \
+  && ok "powertool balanced 1 4 (battery) -> balance_power + balanced" \
+  || bad "powertool balanced 1 4 (battery): epp=$(pt_epp) pp=$(cat "$T/pp_class/platform-profile-0/profile")"
+
+mkpt Charging "quiet balanced performance" quiet "-" "-"
+gbos_amd_powertool set-soc-slider balanced 1 4
+[ "$(pt_epp)" = balance_performance ] && [ "$(cat "$T/pp_class/platform-profile-0/profile")" = balanced ] \
+  && ok "powertool balanced 1 4 (AC) -> balance_performance + balanced" \
+  || bad "powertool balanced 1 4 (AC): epp=$(pt_epp) pp=$(cat "$T/pp_class/platform-profile-0/profile")"
+
+mkpt Discharging "quiet balanced performance" balanced "-" "-"
+pt_getprop_val="balanced 1 4"
+gbos_amd_powertool set-soc-slider performance
+[ "$(pt_epp)" = performance ] && [ "$(cat "$T/pp_class/platform-profile-0/profile")" = balanced ] \
+  && ok "powertool transient LAUNCH performance -> epp performance, EC stays balanced" \
+  || bad "powertool transient LAUNCH: epp=$(pt_epp) pp=$(cat "$T/pp_class/platform-profile-0/profile")"
+
+mkpt Discharging "quiet balanced performance" balanced "-" "-"
+pt_getprop_val="performance"
+gbos_amd_powertool set-soc-slider performance
+[ "$(pt_epp)" = performance ] && [ "$(cat "$T/pp_class/platform-profile-0/profile")" = performance ] \
+  && ok "powertool sustained performance -> epp performance, EC performance" \
+  || bad "powertool sustained performance: epp=$(pt_epp) pp=$(cat "$T/pp_class/platform-profile-0/profile")"
+
+mkpt Discharging "-" "-" "quiet balanced performance" balanced
+gbos_amd_powertool set-soc-slider balanced 4 2
+[ "$(cat "$T/pp_acpi/platform_profile")" = quiet ] \
+  && ok "powertool legacy ACPI platform_profile fallback -> quiet" \
+  || bad "powertool legacy ACPI fallback: pp=$(cat "$T/pp_acpi/platform_profile")"
+
+mkpt Discharging "-" "-" "-" "-"
+gbos_amd_powertool set-soc-slider balanced 4 2 && ok "powertool missing platform_profile exits 0 cleanly" \
+  || bad "powertool missing platform_profile failed"
+
 # ---------------------------------------------------------------- thermal HAL config
 block "$U/hook.sh" "thermal HAL config" "end thermal HAL config"
 mktz() { rm -rf "$T/thermal"; i=0; for t in "$@"; do mkdir -p "$T/thermal/thermal_zone$i"; echo "$t" > "$T/thermal/thermal_zone$i/type"; i=$((i+1)); done; THERMAL=$T/thermal; }

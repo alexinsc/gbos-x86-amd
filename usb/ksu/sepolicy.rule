@@ -328,7 +328,8 @@ allow init shell process2 { nosuid_transition }
 
 # 11. shell runtime capabilities and sysfs/vendor tools
 allow shell sysfs_devices_system_cpu file { getattr open read write }
-allow shell sysfs file { getattr open read }
+allow shell sysfs dir { getattr open read search }
+allow shell sysfs file { getattr open read write }
 allow shell vendor_file file { execute getattr map mounton open read }
 allow shell iw_vendor_exec file { execute execute_no_trans getattr map open read }
 allow shell shell capability { chown dac_override dac_read_search fowner fsetid net_admin sys_module sys_nice }
