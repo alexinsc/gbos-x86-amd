@@ -72,7 +72,6 @@ gbos_touchpad_defaults() {
 # --- AMD powertool handler (replaces Intel-only /vendor/bin/powertool via hook.sh) ---
 gbos_amd_powertool() {
     _pt_cpufreq="${CPUFREQ:-/sys/devices/system/cpu/cpufreq}"
-    _pt_drm="${DRM_ROOT:-/sys/class/drm}"
     _pt_psy="${PSY_ROOT:-/sys/class/power_supply}"
 
     _pt_set_epp() {
@@ -88,24 +87,6 @@ gbos_amd_powertool() {
         done
     }
 
-    _pt_set_gpu() {
-        _gpu_mode="$1"
-        _gp_dev=
-        for _c in "$_pt_drm"/card[0-9]*; do
-            case ${_c##*/} in card*-*) continue;; esac
-            [ -e "$_c/device/driver" ] || continue
-            _drv=$(readlink "$_c/device/driver" 2>/dev/null); _drv=${_drv##*/}
-            [ "$_drv" = amdgpu ] && { _gp_dev="$_c/device"; break; }
-        done
-        [ -n "$_gp_dev" ] || return 0
-        if [ "$_gpu_mode" = boost ]; then
-            echo manual > "$_gp_dev/power_dpm_force_performance_level" 2>/dev/null
-            echo 1 > "$_gp_dev/pp_power_profile_mode" 2>/dev/null
-        else
-            echo auto > "$_gp_dev/power_dpm_force_performance_level" 2>/dev/null
-        fi
-    }
-
     _pt_on_battery() {
         for _b in "$_pt_psy"/BAT*/status; do
             [ -f "$_b" ] || continue
@@ -117,17 +98,16 @@ gbos_amd_powertool() {
     case "$1" in
         set-default-power-preference)
             gbos_cpu_power balanced
-            _pt_set_gpu auto
             ;;
         set-soc-slider)
+            # Keep amdgpu DPM at kernel "auto" — toggling manual/auto mid-scanout causes
+            # Renoir/Cezanne DCN 2.1 FCLK/MCLK glittering on high-pixel-clock 2.8K 90 Hz eDP panels.
             case "$2" in
                 performance)
                     _pt_set_epp performance
-                    _pt_set_gpu boost
                     ;;
                 low-power)
                     _pt_set_epp power
-                    _pt_set_gpu auto
                     ;;
                 balanced)
                     if [ "$3" = 1 ] && [ -z "${4:-}" ]; then
@@ -137,7 +117,6 @@ gbos_amd_powertool() {
                     else
                         _pt_set_epp balance_performance
                     fi
-                    _pt_set_gpu auto
                     ;;
             esac
             ;;

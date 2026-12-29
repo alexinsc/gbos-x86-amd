@@ -2301,11 +2301,11 @@ case "${MEDIA_VOL_STEPS:-}" in ''|*[!0-9]*|0) _gbos_vol_steps=;; *) _gbos_vol_st
       echo "debug.renderengine.vulkan=false"
     fi
     if [ "${RADV_VULKAN_UI:-0}" = 1 ] && [ "${GPU_VK:-}" = radv ]; then
-      # render_ahead=1 + triple-buffering + GL backpressure added ~22-33 ms of input-to-photon lag vs. Linux Wayland;
-      # Google's stock vendor/build.prop does not set render_ahead=1. Keep frame queue tight for snappy UI response.
+      # Keep render_ahead=0 for low input latency, but keep SurfaceFlinger's 3-buffer swapchain
+      # (matches Google's vendor/build.prop) and GL backpressure enabled to avoid 2880x1800@90Hz tile/swapchain races.
       echo "ro.hwui.render_ahead=0"
-      echo "ro.surface_flinger.max_frame_buffer_acquired_buffers=2"
-      echo "debug.sf.enable_gl_backpressure=0"
+      echo "ro.surface_flinger.max_frame_buffer_acquired_buffers=3"
+      echo "debug.sf.enable_gl_backpressure=1"
     else
       # Reduce frame queue latency: render immediately without 2-frame buffering (SwiftShader / GLES)
       echo "ro.hwui.render_ahead=0"
