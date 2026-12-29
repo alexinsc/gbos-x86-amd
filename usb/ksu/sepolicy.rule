@@ -1,0 +1,347 @@
+# KernelSU live SELinux policy rules for gbOS86 (ASUS VivoBook M3402QA, build 17068098)
+# Grammar: MagiskPolicy space-separated (ksud is_sepolicy_char accepts [A-Za-z0-9_-] only).
+# Loaded automatically by ksud post-fs-data from /data/adb/modules/gbos_sepolicy/sepolicy.rule.
+# Explicit concrete domains are listed alongside domain/appdomain attributes for safety.
+# Note: hal_wireless_charger_service is absent from build 17068098 CIL and intentionally omitted.
+
+# 1. Kernel kmsg copier and stick_fat.sh loop (eliminates audit feedback storm)
+allow kernel kmsg_device chr_file { open read write }
+allow kernel vfat dir { getattr open read search }
+allow kernel vfat file { append execute execute_no_trans getattr map open read }
+allow kernel vfat system { firmware_load }
+allow kernel tmpfs chr_file { getattr open read }
+allow kernel proc_uptime file { getattr open read }
+allow kernel kernel system { syslog_read }
+
+# 2. Bind-mounted vfat patched libs/binaries (attribute rules + concrete domains)
+allow domain vfat dir { getattr open read search }
+allow domain vfat file { execute getattr map open read }
+allow appdomain vfat file { execute getattr map open read }
+
+# 2b. Concrete vfat domains from boot-19
+allow aconfigd vfat file { execute getattr map open read }
+allow aconfigd_mainline vfat file { execute getattr map open read }
+allow adbd_killer_init vfat file { execute getattr map open read }
+allow apexd vfat file { execute getattr map open read }
+allow art_boot vfat file { execute getattr map open read }
+allow atrace vfat file { execute getattr map open read }
+allow audio_vendor_parameter_parser vfat file { execute getattr map open read }
+allow audioserver vfat file { execute getattr map open read }
+allow auditctl vfat file { execute getattr map open read }
+allow bert_collector vfat file { execute getattr map open read }
+allow bluetooth vfat file { execute getattr map open read }
+allow bootanim vfat file { execute getattr map open read }
+allow bootstat vfat file { execute getattr map open read }
+allow boringssl_self_test vfat file { execute getattr map open read }
+allow bpfloader vfat file { execute getattr map open read }
+allow cameraserver vfat file { execute getattr map open read }
+allow credstore vfat file { execute getattr map open read }
+allow derive_classpath vfat file { execute getattr map open read }
+allow derive_sdk vfat file { execute getattr map open read }
+allow disk_info vfat file { execute getattr map open read }
+allow dmctl vfat file { execute getattr map open read }
+allow ec_crash_collector vfat file { execute getattr map open read }
+allow ec_executor vfat file { execute getattr map open read }
+allow extra_free_kbytes vfat file { execute getattr map open read }
+allow firmware_tool vfat file { entrypoint execute getattr map open read }
+allow firmware_tool vfat dir { getattr open read search }
+allow flags_health_check vfat file { execute getattr map open read }
+allow gatekeeperd vfat file { execute getattr map open read }
+allow get_variant vfat file { execute getattr map open read }
+allow gpuservice vfat file { execute getattr map open read }
+allow gsid vfat file { execute getattr map open read }
+allow hal_aidl_dms_default vfat file { execute getattr map open read }
+allow hal_audio_default vfat file { execute getattr map open read }
+allow hal_bluetooth_default vfat file { execute getattr map open read }
+allow hal_bootctl_default vfat file { entrypoint execute execute_no_trans getattr map open read }
+allow hal_bootctl_default vfat dir { getattr open read search }
+allow hal_camera_default vfat file { execute getattr map open read }
+allow hal_cas_default vfat file { execute getattr map open read }
+allow hal_desktop_charge_control_default vfat file { entrypoint execute execute_no_trans getattr map open read }
+allow hal_desktop_charge_control_default vfat dir { getattr open read search }
+allow hal_drm_clearkey_aidl vfat file { execute getattr map open read }
+allow hal_drm_widevine vfat file { execute getattr map open read }
+allow hal_dumpstate_default vfat file { execute getattr map open read }
+allow hal_fingerprint_default vfat file { execute getattr map open read }
+allow hal_gatekeeper_default vfat file { entrypoint execute execute_no_trans getattr map open read }
+allow hal_gatekeeper_default vfat dir { getattr open read search }
+allow hal_graphics_allocator_default vfat file { execute getattr map open read }
+allow hal_graphics_composer_default vfat file { entrypoint execute execute_no_trans getattr map open read }
+allow hal_graphics_composer_default vfat dir { getattr open read search }
+allow hal_health_default vfat file { execute getattr map open read }
+allow hal_health_ec_battery_limits vfat file { execute getattr map open read }
+allow hal_light_default vfat file { execute getattr map open read }
+allow hal_memtrack_default vfat file { execute getattr map open read }
+allow hal_npu_scheduling_default vfat file { execute getattr map open read }
+allow hal_power_stats_default vfat file { execute getattr map open read }
+allow hal_sensors_default vfat file { execute getattr map open read }
+allow hal_thermal_default vfat file { entrypoint execute execute_no_trans getattr map open read }
+allow hal_thermal_default vfat dir { getattr open read search }
+allow hal_usb_impl vfat file { execute getattr map open read }
+allow hal_wifi_default vfat file { execute getattr map open read }
+allow hal_wifi_ext_default vfat file { execute getattr map open read }
+allow idmap vfat file { execute getattr map open read }
+allow incidentd vfat file { execute getattr map open read }
+allow init vfat file { execute getattr map open read }
+allow init vfat dir { getattr open read search }
+allow init-thermal-symlinks-sh vfat file { execute getattr map open read }
+allow init_provisioned_config vfat file { execute getattr map open read }
+allow installd vfat file { execute getattr map open read }
+allow kcmdlinectrl vfat file { execute getattr map open read }
+allow keystore vfat file { execute getattr map open read }
+allow lmkd vfat file { execute getattr map open read }
+allow logd vfat file { execute getattr map open read }
+allow lpmodify vfat file { execute getattr map open read }
+allow mediacodec vfat file { execute getattr map open read }
+allow mediacodeclist_generator vfat file { execute getattr map open read }
+allow mediaextractor vfat file { execute getattr map open read }
+allow mediametrics vfat file { execute getattr map open read }
+allow mediaserver vfat file { execute getattr map open read }
+allow mediaswcodec vfat file { execute getattr map open read }
+allow misctrl vfat file { execute getattr map open read }
+allow netd vfat file { execute getattr map open read }
+allow odrefresh vfat file { execute getattr map open read }
+allow odsign vfat file { execute getattr map open read }
+allow perfetto vfat file { execute getattr map open read }
+allow platform_app vfat file { execute getattr map open read }
+allow platform_app_36 vfat file { execute getattr map open read }
+allow pmgd vfat file { execute getattr map open read }
+allow prefetch vfat file { execute getattr map open read }
+allow priv_app vfat file { execute getattr map open read }
+allow recovery_persist vfat file { execute getattr map open read }
+allow servicemanager vfat file { execute getattr map open read }
+allow set_pnp_config vfat file { execute getattr map open read }
+allow set_power_symlinks vfat file { execute getattr map open read }
+allow shell vfat file { entrypoint execute execute_no_trans getattr map open read }
+allow shell vfat dir { getattr open read search }
+allow statsd vfat file { execute getattr map open read }
+allow storage_metrics_service vfat file { execute getattr map open read }
+allow storaged vfat file { execute getattr map open read }
+allow super_partition_utils vfat file { execute getattr map open read }
+allow surfaceflinger vfat file { execute getattr map open read }
+allow system_app vfat file { execute getattr map open read }
+allow system_server vfat file { execute getattr map open read }
+allow system_suspend vfat file { execute getattr map open read }
+allow thermal_profile_setter vfat file { execute getattr map open read }
+allow toolbox vfat file { execute getattr map open read }
+allow touchpad_inhibitor vfat file { execute getattr map open read }
+allow traced vfat file { execute getattr map open read }
+allow traced_probes vfat file { execute getattr map open read }
+allow trusty_security_vm_launcher_early_virtmgr vfat file { execute getattr map open read }
+allow ueventmond vfat file { execute getattr map open read }
+allow untrusted_app_34 vfat file { execute getattr map open read }
+allow update_engine vfat file { execute getattr map open read }
+allow usbd vfat file { execute getattr map open read }
+allow vdc vfat file { execute getattr map open read }
+allow vendor_oemlock vfat file { execute getattr map open read }
+allow vold vfat file { execute getattr map open read }
+allow vold_prepare_subdirs vfat file { execute getattr map open read }
+allow vpd_executor vfat file { execute getattr map open read }
+allow wifi_mainline_supplicant vfat file { execute getattr map open read }
+allow zygote vfat file { execute getattr map open read }
+allow zygote_next vfat file { execute getattr map open read }
+
+# 3. Thermal HAL sysfs access
+allow hal_thermal_default sysfs dir { getattr open read search }
+allow hal_thermal_default sysfs file { getattr open read }
+allow hal_thermal_default sysfs lnk_file { getattr read }
+dontaudit hal_thermal_default shell_test_data_file dir { getattr search }
+dontaudit hal_thermal_default shell_data_file dir { getattr search }
+
+# 4. netd rootfs/hosts and proc_net
+allow netd rootfs file { getattr open read }
+allow netd proc_net dir { add_name getattr open read search }
+allow netd proc_net file { create getattr open read write }
+
+# 5. system_server sysfs and tmpfs
+allow system_server sysfs file { getattr open read write }
+allow system_server tmpfs dir { getattr open read search watch }
+allow system_server tmpfs file { getattr map open read }
+
+# 6. prefetch top denied dir/file types from boot-19
+allow prefetch prefetch capability { dac_read_search }
+allow prefetch apex_art_data_file dir { search }
+allow prefetch apex_module_data_file dir { search }
+allow prefetch apex_system_server_data_file dir { search }
+allow prefetch apk_data_file dir { search }
+allow prefetch app_data_file dir { search }
+allow prefetch appsearch_data_file dir { search }
+allow prefetch bluetooth_data_file dir { search }
+allow prefetch dalvikcache_data_file dir { search }
+allow prefetch keystore_data_file dir { search }
+allow prefetch media_rw_data_file dir { search }
+allow prefetch odsign_data_file dir { search }
+allow prefetch pcc_data_file dir { search }
+allow prefetch privapp_data_file dir { search }
+allow prefetch radio_data_file dir { search }
+allow prefetch recovery_data_file dir { search }
+allow prefetch resourcecache_data_file dir { search }
+allow prefetch shell_data_file dir { search }
+allow prefetch system_app_data_file dir { search }
+allow prefetch system_data_file dir { search }
+allow prefetch system_dlkm_file dir { search }
+allow prefetch tombstone_data_file dir { search }
+allow prefetch update_engine_data_file dir { search }
+allow prefetch aconfigd_mainline_exec file { open read }
+allow prefetch adb_data_file file { open read }
+allow prefetch apex_art_data_file file { open read }
+allow prefetch apex_system_server_data_file file { open read }
+allow prefetch apex_tethering_data_file file { open read }
+allow prefetch apex_wifi_data_file file { open read }
+allow prefetch apk_data_file file { open read }
+allow prefetch app_data_file file { open read }
+allow prefetch appcompat_data_file file { open read }
+allow prefetch appsearch_data_file file { open read }
+allow prefetch art_boot_exec file { open read }
+allow prefetch atrace_exec file { open read }
+allow prefetch audio_vendor_parameter_parser_exec file { open read }
+allow prefetch audioserver_exec file { open read }
+allow prefetch auditctl_exec file { open read }
+allow prefetch bert_collector_exec file { open read }
+allow prefetch bluetooth_data_file file { open read }
+allow prefetch bootanim_exec file { open read }
+allow prefetch bootstat_exec file { open read }
+allow prefetch boringssl_self_test_exec file { open read }
+allow prefetch bpfloader_exec file { open read }
+allow prefetch bpfloader_platform_exec file { open read }
+allow prefetch cameraserver_exec file { open read }
+allow prefetch casefolding_remover_exec file { open read }
+allow prefetch credstore_exec file { open read }
+allow prefetch crosvm_exec file { open read }
+allow prefetch dalvikcache_data_file file { open read }
+allow prefetch derive_classpath_exec file { open read }
+allow prefetch derive_sdk_exec file { open read }
+allow prefetch device_config_exec file { open read }
+allow prefetch dmesgd_data_file file { open read }
+allow prefetch dropbox_data_file file { open read }
+allow prefetch early_virtmgr_exec file { open read }
+allow prefetch ec_crash_collector_exec file { open read }
+allow prefetch environ_system_data_file file { open read }
+allow prefetch extra_free_kbytes_exec file { open read }
+allow prefetch fingerprint_vendor_data_file file { open read }
+allow prefetch flags_health_check_exec file { open read }
+allow prefetch gatekeeperd_exec file { open read }
+allow prefetch gpuservice_exec file { open read }
+allow prefetch gsi_persistent_data_file file { open read }
+allow prefetch gsid_exec file { open read }
+allow prefetch idmap_exec file { open read }
+allow prefetch incidentd_exec file { open read }
+allow prefetch install_data_file file { open read }
+allow prefetch installd_exec file { open read }
+allow prefetch kcmdlinectrl_exec file { open read }
+allow prefetch keychain_data_file file { open read }
+allow prefetch keystore_data_file file { open read }
+allow prefetch keystore_exec file { open read }
+allow prefetch logcat_exec file { open read }
+allow prefetch logd_exec file { open read }
+allow prefetch lpmodify_exec file { open read }
+allow prefetch media_rw_data_file file { open read }
+allow prefetch mediacodeclist_generator_exec file { open read }
+allow prefetch mediaextractor_exec file { open read }
+allow prefetch mediametrics_exec file { open read }
+allow prefetch mediaserver_exec file { open read }
+allow prefetch mediaswcodec_exec file { open read }
+allow prefetch misctrl_exec file { open read }
+allow prefetch net_data_file file { open read }
+allow prefetch netd_exec file { open read }
+allow prefetch odrefresh_exec file { open read }
+allow prefetch odsign_data_file file { open read }
+allow prefetch odsign_exec file { open read }
+allow prefetch packages_list_file file { open read }
+allow prefetch pcc_data_file file { open read }
+allow prefetch perfetto_exec file { open read }
+allow prefetch pmgd_data_file file { open read }
+allow prefetch pmgd_exec file { open read }
+allow prefetch privapp_data_file file { open read }
+allow prefetch property_data_file file { open read }
+allow prefetch radio_data_file file { open read }
+allow prefetch recovery_data_file file { open read }
+allow prefetch recovery_persist_exec file { open read }
+allow prefetch recovery_refresh_exec file { open read }
+allow prefetch resourcecache_data_file file { open read }
+allow prefetch rootfs file { open read }
+allow prefetch shared_relro_file file { open read }
+allow prefetch shell_data_file file { open read }
+allow prefetch statsd_exec file { open read }
+allow prefetch storaged_data_file file { open read }
+allow prefetch super_partition_utils_exec file { open read }
+allow prefetch surfaceflinger_data_file file { open read }
+allow prefetch surfaceflinger_exec file { open read }
+allow prefetch system_app_data_file file { open read }
+allow prefetch system_data_file file { open read }
+allow prefetch system_dlkm_file file { open read }
+allow prefetch system_font_fallback_file file { open read }
+allow prefetch system_suspend_exec file { open read }
+allow prefetch tombstone_data_file file { open read }
+allow prefetch tombstoned_exec file { open read }
+allow prefetch traced_exec file { open read }
+allow prefetch traced_probes_exec file { open read }
+allow prefetch trusty_security_vm_launcher_exec file { open read }
+allow prefetch update_engine_data_file file { open read }
+allow prefetch update_engine_exec file { open read }
+allow prefetch usbd_exec file { open read }
+allow prefetch vdc_exec file { open read }
+allow prefetch vendor_data_file file { open read }
+allow prefetch vold_exec file { open read }
+allow prefetch vold_prepare_subdirs_exec file { open read }
+allow prefetch wallpaper_file file { open read }
+allow prefetch wifi_mainline_supplicant_exec file { open read }
+allow prefetch zygote_exec file { open read }
+allow prefetch zygote_next_exec file { open read }
+
+# 7. tmpfs overlay libraries/resources
+allow system_app tmpfs file { getattr map open read }
+allow priv_app tmpfs file { getattr map open read }
+allow priv_app_36 tmpfs file { getattr map open read }
+allow platform_app tmpfs file { getattr map open read }
+allow untrusted_app tmpfs file { getattr map open read }
+allow gmscore_app tmpfs file { getattr map open read }
+allow idmap tmpfs file { getattr map open read }
+allow netd tmpfs file { getattr map open read }
+allow hal_camera_default tmpfs file { getattr map open read }
+allow hal_audio_default tmpfs file { getattr map open read }
+allow zygote tmpfs file { getattr map open read }
+allow pcc_component tmpfs file { getattr map open read }
+allow bpfloader tmpfs file { getattr map open read }
+
+# 8. MediaCodec and Graphics Composer sysfs
+allow mediacodec sysfs dir { getattr open read search }
+allow mediacodec sysfs file { getattr open read }
+allow hal_graphics_composer_default sysfs file { getattr open read write }
+
+# 9. Desktop Charge Control HAL and platform_app IPC
+allow hal_desktop_charge_control_default sysfs dir { getattr open read search }
+allow hal_desktop_charge_control_default sysfs file { getattr open read write }
+allow hal_desktop_charge_control_default hal_googlebattery_service service_manager { add find }
+allow hal_desktop_charge_control_default platform_app binder { call transfer }
+allow platform_app hal_desktop_charge_control_default binder { call transfer }
+dontaudit hal_desktop_charge_control_default shell_test_data_file dir { getattr search }
+dontaudit hal_desktop_charge_control_default shell_data_file dir { getattr read search }
+dontaudit hal_desktop_charge_control_default hal_desktop_charge_control_default capability { dac_read_search }
+
+# 10. init nosuid_transition for bind-mounted services
+allow init hal_desktop_charge_control_default process2 { nosuid_transition }
+allow init hal_thermal_default process2 { nosuid_transition }
+allow init hal_gatekeeper_default process2 { nosuid_transition }
+allow init hal_graphics_composer_default process2 { nosuid_transition }
+allow init shell process2 { nosuid_transition }
+
+# 11. shell runtime capabilities and sysfs/vendor tools
+allow shell sysfs_devices_system_cpu file { getattr open read write }
+allow shell sysfs file { getattr open read }
+allow shell vendor_file file { execute getattr map mounton open read }
+allow shell iw_vendor_exec file { execute execute_no_trans getattr map open read }
+allow shell shell capability { chown dac_override dac_read_search fowner fsetid net_admin sys_module sys_nice }
+allow shell shell netlink_generic_socket { bind create getattr read setopt write }
+allow shell kmsg_device chr_file { open read write }
+dontaudit shell property_type file { getattr map open }
+
+# 12. App proc/sysfs noise reduction (dontaudit preserves isolation)
+dontaudit priv_app proc_net file { getattr open }
+dontaudit untrusted_app init dir { search }
+dontaudit untrusted_app init file { getattr open read }
+dontaudit untrusted_app init lnk_file { read }
+dontaudit untrusted_app kernel dir { search }
+dontaudit untrusted_app kernel lnk_file { read }
+dontaudit untrusted_app sysfs dir { open read }
+dontaudit untrusted_app sysfs file { getattr open read }

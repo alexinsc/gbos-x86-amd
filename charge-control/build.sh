@@ -52,7 +52,7 @@ for f in "$OUT"/gen/src/com/android/desktop/power/*.cpp; do
   $CXX $GEN_EXTRA -I"$OUT/gen/include" -c "$f" -o "$OUT/obj/gen_$(basename "$f" .cpp).o"
 done
 
-for f in sysfs_charge charge_control_hal; do
+for f in sysfs_charge google_battery_hal charge_control_hal; do
   $CXX -Wall -Wextra -Werror -I"$OUT/gen/include" -I. -c "$f.cpp" -o "$OUT/obj/$f.o"
 done
 
@@ -64,5 +64,5 @@ cp "$OUT/gbos_charge_control_hal" "$ROOT/usb/gbos_charge_control_hal"
 chmod 755 "$ROOT/usb/gbos_charge_control_hal"
 
 "$BIN/llvm-readelf" -d "$ROOT/usb/gbos_charge_control_hal" | grep -E 'NEEDED|FLAGS'
-"$BIN/llvm-nm" -D "$ROOT/usb/gbos_charge_control_hal" | grep -E 'AServiceManager_addService|ABinderProcess_|AIBinder_markVintfStability' || true
+"$BIN/llvm-nm" -D "$ROOT/usb/gbos_charge_control_hal" | grep -E 'AServiceManager_addService|ABinderProcess_|AIBinder_markVintfStability|AIBinder_Class_define|AIBinder_new|AIBinder_decStrong|AParcel_writeInt32|AParcel_writeString' || true
 ls -l "$ROOT/usb/gbos_charge_control_hal"

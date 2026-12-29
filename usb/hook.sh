@@ -589,7 +589,8 @@ gbos_thermal_hal_hide_google() {
 # Open desktop charge-control HAL (charge-control/charge_control_hal.cpp, usb/gbos_charge_control_hal on the stick),
 # off unless CHARGE_CONTROL_HAL=1 in gbos.cfg. Implements com.android.desktop.power.IDesktopPowerChargeControl/default
 # against /sys/class/power_supply/*/charge_control_*_threshold so Android 17 Desktop's native Settings -> Battery ->
-# Charging optimization (Limit to 80%) toggle works directly without CrosEC.
+# Charging optimization (Limit to 80%) toggle works directly without CrosEC, plus a stub responder for
+# vendor.google.google_battery.IGoogleBattery/default so SystemUITitan stops logging recurring misses.
 # Runs as root in hal_desktop_charge_control_default so it has both the VINTF binder domain and sysfs write access.
 gbos_charge_control_hal_select() {
   GBOS_CHARGE_CONTROL_HAL_RC=
@@ -604,10 +605,69 @@ service gbos_charge_control_hal /postinstall/gbos/gbos_charge_control_hal
     user root
     group root
     seclabel u:r:hal_desktop_charge_control_default:s0
-    interface aidl com.android.desktop.power.IDesktopPowerChargeControl/default"
+    interface aidl com.android.desktop.power.IDesktopPowerChargeControl/default
+    interface aidl vendor.google.google_battery.IGoogleBattery/default"
   log "hook: charge-control HAL: open gbos_charge_control_hal selected (CHARGE_CONTROL_HAL=1)"
 }
+# $1 = Android root (/new). Must run strictly before bind-mounting weaver/secretkeeper/gatekeeper/futility-executor XMLs
+# so those bind-mounts land on top of the tmpfs copies instead of being hidden.
+gbos_charge_control_vintf() {
+  [ -n "${GBOS_CHARGE_CONTROL_HAL_RC:-}" ] || return 0
+  _cc_dir=$1/vendor/etc/vintf/manifest
+  [ -d "$_cc_dir" ] || return 0
+  _cc_tmp=${GBOS_TMP:-/tmp}/vintf_manifest
+  if ! { rm -rf "$_cc_tmp" && mkdir -p "$_cc_tmp" && cp -a "$_cc_dir/." "$_cc_tmp/"; }; then
+    rm -rf "$_cc_tmp"
+    log "hook: charge-control HAL: cannot stage $_cc_dir for IGoogleBattery VINTF manifest"
+    return 1
+  fi
+  _cc_mounted=0
+  if [ "${GBOS_VINTF_NO_MOUNT:-0}" != 1 ]; then
+    if ! mount -t tmpfs -o mode=0755 tmpfs "$_cc_dir"; then
+      rm -rf "$_cc_tmp"
+      log "hook: charge-control HAL: cannot mount tmpfs over $_cc_dir for IGoogleBattery VINTF manifest"
+      return 1
+    fi
+    _cc_mounted=1
+    if ! cp -a "$_cc_tmp/." "$_cc_dir/"; then
+      umount "$_cc_dir" 2>/dev/null || true
+      rm -rf "$_cc_tmp"
+      log "hook: charge-control HAL: cannot restore existing VINTF manifests into tmpfs (reverted)"
+      return 1
+    fi
+  fi
+  if ! printf '%s\n' \
+    '<manifest version="9.0" type="device">' \
+    '    <hal format="aidl">' \
+    '        <name>vendor.google.google_battery</name>' \
+    '        <fqname>IGoogleBattery/default</fqname>' \
+    '    </hal>' \
+    '</manifest>' > "$_cc_dir/vendor.google.google_battery.xml" ||
+     ! chmod 0644 "$_cc_dir/vendor.google.google_battery.xml"; then
+    rm -f "$_cc_dir/vendor.google.google_battery.xml"
+    [ "$_cc_mounted" = 1 ] && { umount "$_cc_dir" 2>/dev/null || true; }
+    rm -rf "$_cc_tmp"
+    log "hook: charge-control HAL: cannot write vendor.google.google_battery.xml"
+    return 1
+  fi
+  rm -rf "$_cc_tmp"
+  log "hook: charge-control HAL: registered vendor.google.google_battery.xml (IGoogleBattery/default)"
+}
 # --- end charge control HAL ---
+
+# --- sepolicy ---
+# Live KernelSU SELinux policy rules (usb/ksu/sepolicy.rule), applied in on post-fs-data right before
+# launching gbos_ksu to quiet permissive AVC storms. GBOS_SEPOLICY=1 (default); set GBOS_SEPOLICY=0 to opt out.
+gbos_sepolicy_rc() {
+  GBOS_SEPOLICY_EXEC=
+  if [ "${GBOS_SEPOLICY:-1}" != 0 ] && [ -f "$G/ksu/sepolicy.rule" ]; then
+    GBOS_SEPOLICY_EXEC="    exec u:r:ksu:s0 root root -- /data/adb/ksud sepolicy apply /postinstall/gbos/ksu/sepolicy.rule"
+    log "hook: sepolicy: live KernelSU rules queued (GBOS_SEPOLICY=${GBOS_SEPOLICY:-1})"
+  elif [ "${GBOS_SEPOLICY:-1}" = 0 ]; then
+    log "hook: sepolicy: disabled (GBOS_SEPOLICY=0)"
+  fi
+}
+# --- end sepolicy ---
 
 gbos_configure_kvm_trace() {
   GBOS_KVM_TRACE_SETUP=
@@ -1650,6 +1710,7 @@ fi
   gbos_ath11k_wifi_tuning
   gbos_mt7921_wifi_tuning
   gbos_apps_rc
+  gbos_sepolicy_rc
   FPRC=
   if [ "${FINGERPRINT:-1}" != 0 ]; then
     if [ -x "$G/gbos_fp" ]; then
@@ -1940,7 +2001,7 @@ service gbos_aidns_2000 /system/bin/sh -c "(ping -c 1 -W 5 www.google.com; ping 
 # only accepts with the official signing certificate. Both come from the stick (gbos/ksu/).
 # Started twice: at post-fs-data (ksud, before the kernel's init.rc runs it) and after
 # boot_completed (the manager app; pm needs the framework).
-service gbos_ksu /system/bin/sh /postinstall/gbos/ksu/install.sh $N ${KSU_MANAGER:-1}
+service gbos_ksu /system/bin/sh /postinstall/gbos/ksu/install.sh $N ${KSU_MANAGER:-1} ${GBOS_SEPOLICY:-1}
     user root
     group root
     seclabel u:r:shell:s0
@@ -2105,6 +2166,7 @@ $GBOS_APPCAST_START
     start gbos_sync
     start gbos_crashlog
     # KernelSU: the daemon has to be in /data/adb before the kernel's own init.rc runs it.
+$GBOS_SEPOLICY_EXEC
     start gbos_ksu
 RC
   # Conscrypt (and identical) APEX libcrypto: the APEX is signed, so patch a copy and bind it over the
@@ -2636,6 +2698,8 @@ mkdir -p /tmp/vapex && mount --bind /new/vendor/apex /tmp/vapex \
     n=${f##*/}; case $n in com.android.hardware.keymint.strongbox.desktop.apex) continue;; esac
     touch /new/vendor/apex/$n && mount --bind $f /new/vendor/apex/$n
   done && log "hook: vendor apex without strongbox: $(ls /new/vendor/apex | tr '\n' ' ')"
+# Declare IGoogleBattery/default on a tmpfs over /vendor/etc/vintf/manifest BEFORE bind-mounting weaver/secretkeeper/gatekeeper/futility-executor XMLs.
+gbos_charge_control_vintf /new
 # Weaver is Trusty/GSC-backed and only starts with protected_vm.supported=1 (hidden above), but
 # its VINTF declaration stays, so LockSettingsService waits on it forever and the Watchdog kills
 # system_server ("System process not responding"). Undeclared, LSS goes without Weaver.

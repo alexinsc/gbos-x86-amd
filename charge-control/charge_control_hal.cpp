@@ -14,6 +14,7 @@
 #include <string_view>
 
 #include "binder_platform.h"
+#include "google_battery_hal.h"
 #include "sysfs_charge.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -98,7 +99,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    ABinderProcess_setThreadPoolMaxThreadCount(0);
+    ABinderProcess_setThreadPoolMaxThreadCount(1);
     auto svc = ndk::SharedRefBase::make<aidl::com::android::desktop::power::ChargeControlHal>(root);
     auto binder = svc->asBinder();
     if (AIBinder_markVintfStability) {
@@ -116,6 +117,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     LOGI("registered %s (root=%s)", instance.c_str(), root.c_str());
+
+    if (!gbos_google_battery::RegisterGoogleBatteryService()) {
+        LOGW("continuing without %s", gbos_google_battery::kServiceInstance);
+    }
+
     ABinderProcess_joinThreadPool();
     return 1;
 }
