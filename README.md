@@ -1,5 +1,30 @@
 # gbos-x86 (gbOS86)
 
+## AMD / Zen 3 Fork (`alexinsc/gbos-x86-amd`)
+
+This fork tracks **Googlebook OS** (`lapis` build `17068098`) tuned and hardware-verified on AMD Ryzen / Zen 3 laptops (primarily **ASUS VivoBook M3402QA** — Ryzen 7 5800HS, Radeon Vega 8 GFX9, 2880×1800 @ 90 Hz OLED, MediaTek MT7921 Wi-Fi/BT, ALC294 + ACP3x DMIC).
+
+- **Quick Start:**
+  ```sh
+  git clone https://github.com/alexinsc/gbos-x86-amd && cd gbos-x86-amd
+  ./build.sh
+  ```
+  `build.sh` automatically fetches the matching `6.18.70-gbos-whl` kernel modules, **Mesa `26.3.3`** RADV (`vulkan.radv.so`, `znver3`), and the AMD `hwmon` thermal HAL from this fork's [`amd-r1` release](https://github.com/alexinsc/gbos-x86-amd/releases/tag/amd-r1).
+  *(Note: the release binaries target Zen 3 / `znver3`; for other x86_64 CPUs, rebuild with `ZEN3=0` in `kernel/build_kernel.sh` and `MARCH=` in `tools/radv-android/build.sh`.)*
+- **Key Upgrades in `vivobook-m3402qa`:**
+  - **Kernel `6.18.70-gbos-whl #71`** (`android17-6.18-lts`, Zen 3 ThinLTO) + **KernelSU `v3.3.2`** (`kernel/`).
+  - **Mesa `26.3.3` + `libdrm 2.4.134`**: `vulkan.radv.so` (RADV Vulkan HAL) & `radeonsi_drv_video.so` (VA-API 1.22.0) with all M3402QA patches (`tools/radv-android/`).
+  - **Open HALs**: AMD `hwmon` thermal HAL (`k10temp`, `amdgpu`, `mt7921_phy0`, `nvme`) and open `IDesktopPowerChargeControl` AIDL HAL (opt-in `CHARGE_CONTROL_HAL=1`, 80% battery limit toggle).
+  - **Display & Media**: AMD GFX9 tiled gralloc backend, HWC3 HDR & dock-reconnect crash fix, VA-API seccomp syscalls, and optional speaker DSP profiles (`SPEAKER_PROFILE`).
+  - **Hardware & Stability**: USB dock Ethernet preload (`r8152`/`r8153_ecm`/`ax88179`/`asix`), `/dev/zram0` swap fix, ACP3x DMIC period fix, MT7921 Wi-Fi/BT fixes, ASUS EC `platform_profile` sync, Phone Hub App Cast notification-tap fix, and KernelSU `sepolicy.rule` cleanup.
+- **Upstream Attribution & Credits:**
+  - Forked from [`linuxkid473/gbos-x86`](https://github.com/linuxkid473/gbos-x86) with full commit history preserved.
+  - Selected fixes ported with credit from [`Stark869/project-dessert-x86`](https://github.com/Stark869/project-dessert-x86) (App Cast notification-tap fix, opt-in `DEVICE_POWER_SAVING`, speaker DSP profiles, HWC3 dock-reconnect fix, VA-API seccomp syscalls).
+  - Open-source components built from source with all patches and build scripts included here: Linux kernel `6.18.70-gbos-whl` (GPLv2, `kernel/`), KernelSU `v3.3.2` (GPLv2), Mesa `26.3.3` & `libdrm 2.4.134` (MIT, `tools/radv-android/`).
+- **AI-Assisted Development:** Patches, kernel/Mesa upgrades, and boot-log audits in this fork were developed with AI assistance and tested directly on hardware.
+
+---
+
 <p align="center"><img src="docs/demo.gif" alt="gbOS86 running on a Dell Latitude 5300" height="420">&nbsp;&nbsp;<img src="docs/screenshot-dell-latitude-5300.jpg" alt="Googlebook OS on a Dell Latitude 5300" height="420"></p>
 <p align="center"><b>Googlebook OS on a Dell Latitude 5300.</b> Full 43 s demo: <a href="https://gbos86.com/static/demo.mp4">gbos86.com/static/demo.mp4</a></p>
 

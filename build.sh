@@ -192,8 +192,8 @@ OPEN_ALPHA_CFG="THERMAL_HAL=0"
 # modules, r5's plus the 7320's camera/PMIC drivers (TPS68470, INT3472, IPU6, OV5675/OV8856, DW9714), USB-C (ucsi_acpi), HDCP
 # (mei_hdcp), intel_pmc_core/PMT, rtw89_8852bt(e), soc_button_array, amd-pmc and mwifiex_sdio. r5 (kernel #42) has no clk-tps68470,
 # and on a Latitude 7320 hwdetect.sh then loaded no driver at all (no i915: black screen, SurfaceFlinger "no suitable EGLConfig").
-REL=https://github.com/linuxkid473/gbos-x86/releases/download/v43   # release v43: upload build/dl/$MODS
-MODS=gbos86-modules-6.18.21-gbos-whl-r7.tar.xz;            MODS_SHA=4da2ab0299d308fcef6e4ec899c6b4c27fd15612ac32b3253ac118b9a673f054
+REL=https://github.com/alexinsc/gbos-x86-amd/releases/download/amd-r1   # release amd-r1: upload build/dl/$MODS
+MODS=gbos86-modules-6.18.70-gbos-whl-r1.tar.xz;            MODS_SHA=6e8db69f4a386d888b4f358e3b1dd1faaa4d1d79ffa7a4d6d1ad5a2ec8a9df09
 REL_FW=https://github.com/linuxkid473/gbos-x86/releases/download/v35
 FW=gbos86-firmware-12dfe670-sof2026.09.2-r4.tar.xz;        FW_SHA=8ad4ce620194e6555fe747bff95eb75b74c3c8f198ff7e3d5280c02f37bb1463
 # KernelSU's userspace (the kernel part is built into the kernel, see kernel/kernelsu/): the manager app and the daemon.
@@ -209,8 +209,8 @@ UPD=gbos86-updater-2.0.apk;                                 UPD_SHA=8c5b37d92103
 # Open thermal HAL (thermal/, Open-Source Reimplementation Alpha option): a prebuilt binary from release thermal-r1, pinned by sha256, so the
 # option needs no NDK. GBOS_THERMAL_BUILD=1 builds it from source instead (thermal/fetch_ndk.sh + thermal/build.sh). A usb/gbos_thermal_hal
 # you built yourself is left alone.
-REL_THM=https://github.com/linuxkid473/gbos-x86/releases/download/thermal-r1
-THM=gbos_thermal_hal;                                      THM_SHA=ddcd720f30f7838aaf5f532a2c15ac2463f4e7218825defe180d2174a9721f50
+REL_THM=https://github.com/alexinsc/gbos-x86-amd/releases/download/amd-r1
+THM=gbos_thermal_hal;                                      THM_SHA=e460b0b433515d87bd767a6f00f4877194b8e375cc37fb0cf233ab40b69b9ad5
 # SwiftShader as an Android Vulkan HAL (tools/swiftshader-android/build.sh): hook.sh binds it over Google's Intel Vulkan driver on
 # laptops without an Intel GPU (AMD, NVIDIA) or on older Intel laptops (Gen <= 8 Broadwell/Haswell) lacking hardware Vulkan in Google's image.
 REL_SWR=https://github.com/linuxkid473/gbos-x86/releases/download/v38
@@ -218,8 +218,8 @@ SWR=gbos86-swr-r1.tar.xz;                                  SWR_SHA=7faaa84e34535
 # RADV, Mesa's AMD Vulkan driver as an Android Vulkan HAL (tools/radv-android/build.sh, packed by tools/package_radv.sh): with
 # usb/patched/vulkan.radv.so on the stick, hook.sh renders on the AMD GPU instead of SwiftShader (GPU_VULKAN=auto in gbos.cfg).
 # Empty RADV_SHA = not released yet, so nothing is fetched. GBOS_RADV=0 ./build.sh does not fetch it (AMD laptops then use SwiftShader).
-REL_RADV=https://github.com/linuxkid473/gbos-x86/releases/download/v41
-RADV=gbos86-radv-r1.tar.xz;                                RADV_SHA=
+REL_RADV=https://github.com/alexinsc/gbos-x86-amd/releases/download/amd-r1
+RADV=gbos86-radv-mesa-26.3.3-znver3.tar.xz;                RADV_SHA=268d676be3726bd1d7fa2b88f40d1dc5f2d0f37fb6bfb58960a615d6942b8131
 # The Google build comes from lapis/BUILD (one place to change when moving to a new build: see porting.md)
 . lapis/BUILD; GOOGLE=$URL
 PARTS="system_a vendor_a product_a system_ext_a system_dlkm_a vendor_dlkm_a"

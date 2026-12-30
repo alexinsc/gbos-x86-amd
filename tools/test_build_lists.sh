@@ -63,7 +63,7 @@ grep -q 'GBOS_OPEN_ALPHA_CFG="$OPEN_ALPHA_CFG" GBOS_SENSOR_PAYLOAD="$SENSOR_PAYL
 grep -q 'gbos_image_cfg_set "$G/gbos.cfg" $GBOS_OPEN_ALPHA_CFG' "$ROOT/tools/make_gbos86_image.sh" || { echo "FAIL: make_gbos86_image.sh does not apply the Alpha keys"; fail=1; }
 grep -q 'GBOS_OPEN_ALPHA_CFG' "$ROOT/tools/install_dualboot.sh" || { echo "FAIL: install_dualboot.sh does not apply the Alpha keys"; fail=1; }
 grep -q '^THERMAL_HAL=1$' "$ROOT/usb/gbos.cfg" || { echo "FAIL: usb/gbos.cfg must default to THERMAL_HAL=1 (the open thermal HAL is the default)"; fail=1; }
-grep -q '^THM_SHA\|THM_SHA=ddcd720f30f7838aaf5f532a2c15ac2463f4e7218825defe180d2174a9721f50' "$ROOT/build.sh" && grep -q 'releases/download/thermal-r1' "$ROOT/build.sh" || { echo "FAIL: build.sh does not pin the prebuilt thermal HAL (release thermal-r1)"; fail=1; }
+grep -q '^THM_SHA\|THM_SHA=e460b0b433515d87bd767a6f00f4877194b8e375cc37fb0cf233ab40b69b9ad5' "$ROOT/build.sh" && grep -q 'releases/download/amd-r1' "$ROOT/build.sh" || { echo "FAIL: build.sh does not pin the prebuilt thermal HAL (release amd-r1)"; fail=1; }
 # the image-only setting really flips the key in a staged copy and leaves the source alone
 cp "$ROOT/usb/gbos.cfg" "$T/alpha.cfg"
 ( . "$T/cfgset.sh"; gbos_image_cfg_set "$T/alpha.cfg" THERMAL_HAL=0 ) >/dev/null 2>&1 && grep -qx 'THERMAL_HAL=0' "$T/alpha.cfg" && grep -qx 'THERMAL_HAL=1' "$ROOT/usb/gbos.cfg" ||
