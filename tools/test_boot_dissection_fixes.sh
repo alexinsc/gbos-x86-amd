@@ -148,4 +148,45 @@ grep -q '^  gbos_usb_fp_quiesce$' "$HOOK" || fail "gbos_usb_fp_quiesce not calle
 grep -q '^gbos_camera_legacy_wrapper_gate$' "$HOOK" || fail "gbos_camera_legacy_wrapper_gate not called"
 ok "hook.sh static wiring"
 
+# 7. gbos_hw_report survives missing and unwritable GBOS_TMP under BusyBox ash
+sed -n '/^gbos_hw_report() {/,/^}/p' "$HWD" > "$T/hwr.sh"
+[ -s "$T/hwr.sh" ] || fail "gbos_hw_report missing"
+BB="$ROOT/kernel/out/busybox"
+[ -x "$BB" ] && ASH="$BB sh" || ASH="sh"
+mkdir -p "$T/hwr_log1" "$T/hwr_log2"
+# Case A: missing nested directory gets created
+$ASH -c '
+  . "$1"
+  L="$2"
+  GBOS_TMP="$3/no-such-tmp/sub"
+  log() { :; }
+  gbos_report_camera_bus_devices() { :; }
+  gbos_report_camera_probe_state() { :; }
+  gbos_report_thermal() { :; }
+  gbos_report_input() { :; }
+  dmesg() { echo "amdgpu: test"; }
+  gbos_hw_report
+  echo SURVIVED
+' _ "$T/hwr.sh" "$T/hwr_log1" "$T" > "$T/hwr1.out" 2>&1 || fail "gbos_hw_report crashed on missing GBOS_TMP"
+grep -q '^SURVIVED$' "$T/hwr1.out" || fail "gbos_hw_report exited early on missing GBOS_TMP"
+[ -s "$T/hwr_log1/hwdetect.txt" ] || fail "hwdetect.txt not written on missing GBOS_TMP"
+grep -q 'amdgpu: test' "$T/hwr_log1/hwdetect.txt" || fail "cached dmesg missing from hwdetect.txt"
+# Case B: unwritable/invalid directory falls back to /dev/null without exiting shell
+$ASH -c '
+  . "$1"
+  L="$2"
+  GBOS_TMP="/dev/null/cannot-mkdir"
+  log() { :; }
+  gbos_report_camera_bus_devices() { :; }
+  gbos_report_camera_probe_state() { :; }
+  gbos_report_thermal() { :; }
+  gbos_report_input() { :; }
+  dmesg() { echo "amdgpu: test"; }
+  gbos_hw_report
+  echo SURVIVED
+' _ "$T/hwr.sh" "$T/hwr_log2" > "$T/hwr2.out" 2>&1 || fail "gbos_hw_report crashed on unwritable GBOS_TMP"
+grep -q '^SURVIVED$' "$T/hwr2.out" || fail "gbos_hw_report exited early on unwritable GBOS_TMP"
+[ -s "$T/hwr_log2/hwdetect.txt" ] || fail "hwdetect.txt not written on unwritable GBOS_TMP"
+ok "gbos_hw_report missing/unwritable GBOS_TMP (BusyBox ash)"
+
 echo "BOOT_DISSECTION_FIXES_TEST_PASS"

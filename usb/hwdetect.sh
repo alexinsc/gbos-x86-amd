@@ -479,7 +479,8 @@ gbos_wifi_recover() {
     [ -e "$_wr_d/driver" ] && continue
     [ "$(gbos_probe_failures "$_wr_a")" -gt 0 ] || continue
     [ -e "$_wr_dir/gbos-wifi-retried-$_wr_a" ] && continue
-    : > "$_wr_dir/gbos-wifi-retried-$_wr_a"
+    mkdir -p "$_wr_dir" 2>/dev/null || true
+    touch "$_wr_dir/gbos-wifi-retried-$_wr_a" 2>/dev/null || true
     _wr_r=no
     [ -e "$_wr_d/reset" ] && echo 1 > "$_wr_d/reset" 2>/dev/null && _wr_r=yes
     sleep ${GBOS_WIFI_RESET_SETTLE:-1}
@@ -777,8 +778,12 @@ gbos_report_input() {
 
 gbos_hw_report() {
   [ -n "$L" ] || return 0
-  _dm=/tmp/.gbos-hwreport-dmesg.$$
-  dmesg > "$_dm" 2>/dev/null || : > "$_dm"
+  _dm_dir=${GBOS_TMP:-/tmp}
+  mkdir -p "$_dm_dir" 2>/dev/null || true
+  _dm="$_dm_dir/.gbos-hwreport-dmesg.$$"
+  if ! dmesg > "$_dm" 2>/dev/null; then
+    touch "$_dm" 2>/dev/null || _dm=/dev/null
+  fi
   {
     echo "== kernel"; uname -a
     echo "== cpu"; grep -m1 'model name' /proc/cpuinfo; for f in avx avx2 fma bmi2 sha_ni gfni avx_vnni avx512f; do grep -m1 -qw $f /proc/cpuinfo && echo "$f yes" || echo "$f NO"; done
@@ -848,7 +853,7 @@ gbos_hw_report() {
     gbos_report_input
     echo "== lsmod"; lsmod
   } > $L/hwdetect.txt 2>&1
-  rm -f "$_dm"
+  [ "$_dm" != /dev/null ] && rm -f "$_dm"
   log "hwdetect: report written (hwdetect.txt)"
 }
 

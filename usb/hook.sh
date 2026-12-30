@@ -2692,7 +2692,8 @@ gbos_camera_legacy_wrapper_gate() {
   for _clw_s in "$_clw_sys"/class/video4linux/v4l-subdev* "$_clw_sys"/bus/pci/drivers/intel-ipu*/*:*; do
     [ -e "$_clw_s" ] && return 0
   done
-  : > "${GBOS_TMP:-/tmp}/empty-cam-legacy.rc"
+  mkdir -p "${GBOS_TMP:-/tmp}" 2>/dev/null || true
+  touch "${GBOS_TMP:-/tmp}/empty-cam-legacy.rc" 2>/dev/null || return 0
   mount --bind "${GBOS_TMP:-/tmp}/empty-cam-legacy.rc" "$_clw_rc" \
     && log "hook: camera: disabled unused legacy-wrapper provider (no MIPI/IPU sensors)"
 }
