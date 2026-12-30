@@ -40,6 +40,10 @@ Patches applied (all byte-verified against Google build 17068098, sha256 pinned)
      amdgpu_dm_plane_fill_blending_from_plane_state omits AB4H from its per_pixel_alpha whitelist. Reject NV12/P010 on any
      plane with empty color_encoding_enum_map_ ([rdi+0xb50] == 0) so YUV video goes to PRIMARY or CLIENT with accurate
      BT.709/BT.2020 coefficients, and reject translucent AB4H (blend_mode [rsi+0x78] != 1/None) on those same overlay planes.
+  8. 0x26f02 (DrmAtomicStateManager::CleanupPriorFrameResources, upstream eb5b57b / hwc-cleanup.patch, report bf0a9932):
+     When a monitor/dock disconnects or reconnects leaving frame_objects_.size() <= 1, the failure branch aborts
+     hwc3-service.drm (black screen + display restart). Replace the 11-byte report entry with `incl 0xf4(%rbx)`
+     (copied from 0x26dd8, frames_tracked_++) followed by `jmp 0x26e61` (clear last_present_fence_ and return).
 """
 import hashlib
 import os
@@ -97,6 +101,18 @@ def _build_overlay_guard_cave(base=0x73020):
 
 OVERLAY_GUARD_CAVE = _build_overlay_guard_cave(0x73020)
 
+# Reference anchors verified untouched for DrmAtomicStateManager::CleanupPriorFrameResources (build 17068098).
+CLEANUP_ANCHORS = [
+    (0x26dbd, bytes.fromhex('4883bbd8000000010f8637010000'), 'cmpq $1,0xd8(%rbx); jbe 0x26f02'),
+    (0x26dd8, bytes.fromhex('ff83f4000000'), 'incl 0xf4(%rbx) (frames_tracked_++)'),
+    (0x26e61, bytes.fromhex('c5f9efc0'), 'vpxor ... (clear last_present_fence_ and return)'),
+]
+
+CLEANUP_COUNT = bytes.fromhex('ff83f4000000')
+CLEANUP_JUMP = b'\xe9' + struct.pack('<i', 0x26e61 - (0x26f02 + len(CLEANUP_COUNT) + 5))
+CLEANUP_PATCH = CLEANUP_COUNT + CLEANUP_JUMP
+assert CLEANUP_PATCH.hex() == 'ff83f4000000e954ffffff', CLEANUP_PATCH.hex()
+
 PATCHES = [
     # (file_offset, expected_bytes, replacement_bytes, description)
     (0x4dba7, bytes.fromhex('0f8451edffff'), bytes.fromhex('909090909090'),
@@ -115,6 +131,8 @@ PATCHES = [
      'DrmPlane::IsValidForLayer: jump to 0x73020 overlay YUV/AB4H safety guard'),
     (0x73020, bytes(len(OVERLAY_GUARD_CAVE)), OVERLAY_GUARD_CAVE,
      '0x73020 cave: reject NV12/P010 and translucent AB4H on planes without COLOR_ENCODING'),
+    (0x26f02, bytes.fromhex('488d3d55e8fdff488d15af'), CLEANUP_PATCH,
+     'CleanupPriorFrameResources: count frame and clear fence instead of aborting on dock reconnect (eb5b57b)'),
 ]
 
 
@@ -126,6 +144,9 @@ def main():
     got_sha = hashlib.sha256(d).hexdigest()
     if got_sha != ORIG_SHA:
         sys.exit(f'unexpected hwc3-service.drm (sha256 {got_sha} != pinned {ORIG_SHA})')
+    for off, exp, desc in CLEANUP_ANCHORS:
+        got = bytes(d[off:off + len(exp)])
+        assert got == exp, f'anchor 0x{off:x} ({desc}): expected {exp.hex()}, got {got.hex()}'
     for off, exp, rep, desc in PATCHES:
         assert len(exp) == len(rep), desc
         got = bytes(d[off:off + len(exp)])
@@ -135,6 +156,9 @@ def main():
         f.write(d)
     os.chmod(dst, 0o755)
     print(f'patched {dst} ({len(d)} bytes, sha256 {hashlib.sha256(d).hexdigest()}):')
+    for off, exp, desc in CLEANUP_ANCHORS:
+        got = bytes(d[off:off + len(exp)])
+        assert got == exp, f'anchor 0x{off:x} ({desc}): expected {exp.hex()}, got {got.hex()}'
     for off, exp, rep, desc in PATCHES:
         print(f'  0x{off:05x}: {len(rep):2d}B ({desc})')
 
