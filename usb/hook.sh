@@ -1813,6 +1813,44 @@ on property:sys.boot_completed=1
   elif [ -f $G/run.sh ]; then
     log "hook: gbos/run.sh present but ignored (RUN_SH_BACKCHANNEL is not 1 in gbos.cfg)"
   fi
+  # Auto-detect real laptop device model from DMI if set to auto (must run before gbos.rc so gbos_devname gets the resolved name)
+  if [ "${DEVICE_MODEL:-}" = "auto" ]; then
+    _prod=$(cat /sys/class/dmi/id/product_name 2>/dev/null | tr -d "\000\r\n'" | sed -e 's/[[:space:]]\+/ /g' -e 's/^ *//; s/ *$//')
+    _vend=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null | tr -d "\000\r\n'" | sed -e 's/[[:space:]]\+/ /g' -e 's/^ *//; s/ *$//')
+    case "$_vend" in
+      ASUSTeK*|ASUS*) _vend="ASUS" ;;
+      LENOVO|Lenovo*) _vend="Lenovo" ;;
+      Dell*|DELL*) _vend="Dell" ;;
+      Hewlett-Packard*|HP*) _vend="HP" ;;
+      Acer*|ACER*) _vend="Acer" ;;
+    esac
+    case "$_prod" in
+      ''|'None'|'Default string'|'System Product Name'|'To be filled by O.E.M.'|'System Version') _prod="" ;;
+    esac
+    if [ -n "$_prod" ]; then
+      case "$_prod" in
+        *"$_vend"*) DEVICE_MODEL="$_prod" ;;
+        *) DEVICE_MODEL="$_vend $_prod" ;;
+      esac
+      DEVICE_MODEL=$(echo "$DEVICE_MODEL" | sed 's/^ *//; s/ *$//')
+      command -v log >/dev/null 2>&1 && log "hook: auto-detected device model: $DEVICE_MODEL"
+    else
+      DEVICE_MODEL=""
+    fi
+  fi
+  # Auto-detect real laptop serial from DMI if set to auto
+  if [ "${DEVICE_SERIAL:-}" = "auto" ]; then
+    _ser=$(cat /sys/class/dmi/id/product_serial 2>/dev/null | tr -d '\000\r\n' | sed -e 's/[^a-zA-Z0-9]//g')
+    case "$_ser" in
+      ''|'None'|'Defaultstring'|'SystemSerialNumber'|'TobefilledbyOEM') _ser="" ;;
+    esac
+    if [ -n "$_ser" ]; then
+      DEVICE_SERIAL="$_ser"
+      command -v log >/dev/null 2>&1 && log "hook: auto-detected device serial: $DEVICE_SERIAL"
+    else
+      DEVICE_SERIAL=""
+    fi
+  fi
   cat > /tmp/sysinit/gbos.rc <<RC
 # Rotate at 1 MB: on this stick, data written past ~4 MB of a file that stays open never reaches
 # the FAT cluster chain before power-off (fsck: "size ... should at most be 4046848"). Rotating
@@ -2267,37 +2305,6 @@ if [ "$DENSITY" = "auto" ] || [ -z "$DENSITY" ]; then
 fi
 case "$DENSITY" in ''|*[!0-9]*) DENSITY=;; esac
 
-# Auto-detect real laptop device model from DMI if set to auto
-if [ "$DEVICE_MODEL" = "auto" ]; then
-  _prod=$(cat /sys/class/dmi/id/product_name 2>/dev/null | tr -d '\000\r\n' | sed -e 's/[[:space:]]\+/ /g' -e 's/^ *//; s/ *$//')
-  _vend=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null | tr -d '\000\r\n' | sed -e 's/[[:space:]]\+/ /g' -e 's/^ *//; s/ *$//')
-  case "$_prod" in
-    ''|'None'|'Default string'|'System Product Name'|'To be filled by O.E.M.'|'System Version') _prod="" ;;
-  esac
-  if [ -n "$_prod" ]; then
-    case "$_prod" in
-      *"$_vend"*) DEVICE_MODEL="$_prod" ;;
-      *) DEVICE_MODEL="$_vend $_prod" ;;
-    esac
-    DEVICE_MODEL=$(echo "$DEVICE_MODEL" | sed 's/^ *//; s/ *$//')
-    command -v log >/dev/null 2>&1 && log "hook: auto-detected device model: $DEVICE_MODEL"
-  else
-    DEVICE_MODEL=""
-  fi
-fi
-# Auto-detect real laptop serial from DMI if set to auto
-if [ "$DEVICE_SERIAL" = "auto" ]; then
-  _ser=$(cat /sys/class/dmi/id/product_serial 2>/dev/null | tr -d '\000\r\n' | sed -e 's/[^a-zA-Z0-9]//g')
-  case "$_ser" in
-    ''|'None'|'Defaultstring'|'SystemSerialNumber'|'TobefilledbyOEM') _ser="" ;;
-  esac
-  if [ -n "$_ser" ]; then
-    DEVICE_SERIAL="$_ser"
-    command -v log >/dev/null 2>&1 && log "hook: auto-detected device serial: $DEVICE_SERIAL"
-  else
-    DEVICE_SERIAL=""
-  fi
-fi
 DROP='^ro.boot.hypervisor.protected_vm.supported=|^ro.surface_flinger.has_wide_color_display=|^ro.surface_flinger.has_HDR_display='
 [ "$GPU_SW" = 1 ] && DROP="$DROP|^ro.surface_flinger.supports_background_blur=|^persist.sys.sf.disable_blurs=|^ro.launcher.blur.appLaunch=|^ro.vendor.hwc.use_overlay_planes=|^vendor.hwc.drm.use_overlay_planes=|^vendor.hwc.drm.scale_with_gpu=|^vendor.hwc.drm.enable_color_pipeline=|^ro.hwui.use_vulkan=|^ro.surface_flinger.default_composition_pixel_format=|^debug.renderengine.backend=|^debug.renderengine.graphite=|^debug.renderengine.graphite_desktop_optin=|^debug.renderengine.vulkan=|^ro.hwui.render_ahead=|^ro.surface_flinger.max_frame_buffer_acquired_buffers=|^debug.sf.enable_gl_backpressure="   # blur on the CPU is far too slow
 if [ "${GBOS_HWC3_HDR_ACTIVE:-0}" = 1 ]; then

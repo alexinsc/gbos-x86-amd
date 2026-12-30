@@ -43,6 +43,9 @@ grep -q '^ro.sf.lcd_density=180$' "$W/out.prop" && ok "DENSITY still applied" ||
 H=$ROOT/usb/hook.sh
 grep -qF "settings put global device_name '\$DEVICE_MODEL'" "$H" && ok "hook: gbos_devname sets Settings.Global.device_name" || bad "hook: no device_name service"
 grep -qF 'start gbos_devname' "$H" && ok "hook: gbos_devname is started" || bad "hook: gbos_devname never started"
+_auto_ln=$(grep -n '\[ "\${DEVICE_MODEL:-}" = "auto" \]' "$H" | head -n 1 | cut -d: -f1)
+_svc_ln=$(grep -n '^service gbos_devname ' "$H" | head -n 1 | cut -d: -f1)
+[ -n "$_auto_ln" ] && [ -n "$_svc_ln" ] && [ "$_auto_ln" -lt "$_svc_ln" ] && ok "hook: DEVICE_MODEL=auto resolves (line $_auto_ln) before service gbos_devname (line $_svc_ln)" || bad "hook: DEVICE_MODEL=auto ($_auto_ln) must precede service gbos_devname ($_svc_ln)"
 sh -n "$H" && ok "sh -n hook.sh" || bad "syntax"
 
 echo "$n checks, $fail failed"
