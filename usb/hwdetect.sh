@@ -357,11 +357,12 @@ gbos_preload_qcom_wifi() {
   done
 }
 
-# Preload generic USB CDC Ethernet/NCM/RNDIS class drivers before switch_root so USB cellular dongles, USB Ethernet
-# adapters, or phone tethering plugged in (or mode-switched) after Android starts can bind without /lib/modules.
+# Preload common USB Ethernet / CDC / RNDIS drivers before switch_root so USB-C docks (Realtek RTL8152/8153,
+# ASIX AX88179/ASIX), USB cellular dongles, or phone tethering plugged in (or enumerating late) after Android
+# starts can bind without /lib/modules.
 gbos_preload_usb_net() {
   _pm=${GBOS_PROC_MODULES:-/proc/modules}
-  for _m in cdc_ether cdc_ncm rndis_host; do
+  for _m in cdc_ether cdc_ncm rndis_host r8152 r8153_ecm ax88179_178a asix; do
     grep -q "^$_m " "$_pm" 2>/dev/null && continue
     modprobe -q "$_m" && log "hwdetect: loaded $_m (USB network hotplug support)" || true
   done

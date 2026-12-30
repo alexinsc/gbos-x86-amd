@@ -263,7 +263,7 @@ GBOS_SYSFS_ROOT="$TMP/qcomsys" GBOS_PROC_MODULES="$TMP/qcom_proc" gbos_preload_q
 [ "$(tr '\n' ' ' < "$TMP/qcom_mods")" = "qrtr_mhi michael_mic " ] || { echo "qcom_wifi: reloaded already-present qrtr" >&2; exit 1; }
 : > "$TMP/qcom_mods"; : > "$TMP/qcom_proc"
 GBOS_PROC_MODULES="$TMP/qcom_proc" gbos_preload_usb_net
-[ "$(tr '\n' ' ' < "$TMP/qcom_mods")" = "cdc_ether cdc_ncm rndis_host " ] || { echo "usb_net: expected cdc_ether + cdc_ncm + rndis_host, got $(cat "$TMP/qcom_mods")" >&2; exit 1; }
+[ "$(tr '\n' ' ' < "$TMP/qcom_mods")" = "cdc_ether cdc_ncm rndis_host r8152 r8153_ecm ax88179_178a asix " ] || { echo "usb_net: expected cdc_ether + cdc_ncm + rndis_host + r8152 + r8153_ecm + ax88179_178a + asix, got $(cat "$TMP/qcom_mods")" >&2; exit 1; }
 unset -f modprobe
 
 sed -n '/^gbos_coldplug() {/,/^}/p' "$ROOT/usb/hwdetect.sh" | grep -q 'gbos_load_tps68470_children && gbos_modcache_load' \
