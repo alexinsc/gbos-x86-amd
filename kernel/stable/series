@@ -1,0 +1,5 @@
+0012-thunderbolt-Prevent-XDomain-delayed-work-use-after-free-on.patch
+0021-interconnect-debugfs-replace-writable-string-helper.patch
+0022-drm-dp_mst-ask-a-hub-again-that-did-not-answer.patch
+0026-platform-x86-asus-wmi-hotkeys-after-S3.patch
+0028-HID-nintendo-no-LED-commands-over-Bluetooth-around-a-sleep.patch

@@ -1,0 +1,47 @@
+Subject: [PATCH] HID: nintendo: no LED commands over Bluetooth around a sleep
+
+Written for Dessert. With a Switch controller on Bluetooth a suspend took about 13 s: the LED core sets every LED on the way to sleep, and
+each waits for reports that come through the frozen Bluetooth stack. Found by CapivaOS (issue 479), which adds a PM notifier; not asking
+the LED core for it is enough. USB controllers keep it.
+
+---
+--- a/drivers/hid/hid-nintendo.c
++++ b/drivers/hid/hid-nintendo.c
+@@ -2231,6 +2231,19 @@
+ 
+ static DEFINE_IDA(nintendo_player_id_allocator);
+ 
++/*
++ * LED_CORE_SUSPENDRESUME sends a command for each LED on the way into and out
++ * of a sleep, and waits for the controller's reports. Over Bluetooth those
++ * pass through a user space that is frozen by then: every LED costs seconds.
++ * Leave them alone there, the controller switches itself off without the PC.
++ */
++static int joycon_led_flags(struct joycon_ctlr *ctlr)
++{
++	if (joycon_using_usb(ctlr))
++		return LED_CORE_SUSPENDRESUME | LED_HW_PLUGGABLE;
++	return LED_HW_PLUGGABLE;
++}
++
+ static int joycon_leds_create(struct joycon_ctlr *ctlr)
+ {
+ 	struct hid_device *hdev = ctlr->hdev;
+@@ -2268,7 +2281,7 @@
+ 		led->max_brightness = 1;
+ 		led->brightness_set_blocking =
+ 					joycon_player_led_brightness_set;
+-		led->flags = LED_CORE_SUSPENDRESUME | LED_HW_PLUGGABLE;
++		led->flags = joycon_led_flags(ctlr);
+ 
+ 		led_val |= joycon_player_led_patterns[player_led_pattern][i] << i;
+ 	}
+@@ -2304,7 +2317,7 @@
+ 		led->brightness = 0;
+ 		led->max_brightness = 0xF;
+ 		led->brightness_set_blocking = joycon_home_led_brightness_set;
+-		led->flags = LED_CORE_SUSPENDRESUME | LED_HW_PLUGGABLE;
++		led->flags = joycon_led_flags(ctlr);
+ 
+ 		/* Set the home LED to 0 as default state */
+ 		mutex_lock(&ctlr->output_mutex);

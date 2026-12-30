@@ -117,7 +117,7 @@ import sys
 regs, tbl = sys.argv[1], sys.argv[2]
 r = open(regs).read()
 t = open(tbl).read()
-if 'MEI_DEV_ID_ICP_LP_3' in r and 'MEI_DEV_ID_ICP_LP_3' in t:
+if 'PCI_DEVICE_ID_INTEL_MEI_ICP_LP_3' in r and 'MEI_ICP_LP_3' in t:
     print('surface: mei Ice Lake iTouch id already present')
     sys.exit(0)
 
@@ -128,10 +128,10 @@ def add(s, anchor, text, name):
     return s.replace(anchor, anchor + text)
 
 
-r = add(r, '#define MEI_DEV_ID_ICP_LP     0x34E0  /* Ice Lake Point LP */\n',
-        '#define MEI_DEV_ID_ICP_LP_3   0x34E4  /* Ice Lake Point LP 3 (iTouch) */\n', regs)
-t = add(t, '\t{MEI_PCI_DEVICE(MEI_DEV_ID_ICP_LP, MEI_ME_PCH12_CFG)},\n',
-        '\t{MEI_PCI_DEVICE(MEI_DEV_ID_ICP_LP_3, MEI_ME_PCH12_CFG)},\n', tbl)
+r = add(r, '#define PCI_DEVICE_ID_INTEL_MEI_ICP_LP     0x34E0  /* Ice Lake Point LP */\n',
+        '#define PCI_DEVICE_ID_INTEL_MEI_ICP_LP_3   0x34E4  /* Ice Lake Point LP 3 (iTouch) */\n', regs)
+t = add(t, '\t{PCI_DEVICE_DATA(INTEL, MEI_ICP_LP, MEI_ME_PCH12_CFG)},\n',
+        '\t{PCI_DEVICE_DATA(INTEL, MEI_ICP_LP_3, MEI_ME_PCH12_CFG)},\n', tbl)
 open(regs, 'w').write(r)
 open(tbl, 'w').write(t)
 print('surface: mei Ice Lake iTouch id added')

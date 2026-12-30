@@ -28,6 +28,8 @@ JOBS=${2:-$(nproc)}
 VOL=${GBOS_KERNEL_VOLUME:-gbos-ksrc}
 C=${CLANG_DIR:-/build/inputs/clang-r584948b}
 ZEN3=${ZEN3:-0}
+CONTAINER=${CONTAINER:-$(command -v docker || command -v podman || true)}
+[ -n "$CONTAINER" ] || { echo "neither docker nor podman is installed" >&2; exit 1; }
 
 # The base config: the one embedded in the shipped kernel, unless one is given.
 BASE=${1:-}
@@ -42,8 +44,10 @@ else
   cp "$BASE" "$W/base.config"
   BASE=$W/base.config
 fi
+chmod 755 "$W"
+chmod 644 "$BASE"
 
-docker run --rm -i --platform linux/amd64 -v "$VOL":/build -v "$ROOT":/host:ro -v "$W":/cfg gbos-kbuild bash -s <<EOF
+"$CONTAINER" run --rm -i --platform linux/amd64 -v "$VOL":/build -v "$ROOT":/host:ro -v "$W":/cfg:z gbos-kbuild bash -s <<EOF
 set -e
 if [ -x $C/bin/clang-22 ]; then
   CC_BIN=$C/bin/clang-22
@@ -60,12 +64,13 @@ git config --global --add safe.directory /build/inputs/KernelSU
 mkdir -p /build/out
 # Continue the kernel build number ("Linux version ... #N"): the build increments the .version
 # file in the build directory, so the number of the kernel that is being replaced goes in.
+prev=""
 if [ -f /host/usb/out/BOOTX64.EFI ]; then
   prev=\$(grep -a -m1 -o '#[0-9]\+ ' /host/usb/out/BOOTX64.EFI | head -1 | tr -dc '0-9')
   [ -n "\$prev" ] && echo "\$prev" > /build/out/.version && echo "kernel build number: #\$((prev + 1))"
 fi
 cd /build/src
-# Pin the kernel release to "6.18.21-gbos-whl": without this, scripts/setlocalversion appends "+" when the tree is a (dirty) git checkout
+# Pin the kernel release to "<ver>-gbos-whl": without this, scripts/setlocalversion appends "+" when the tree is a (dirty) git checkout
 # and nothing when it is a tarball, so the release (and the module directory the stick needs) depended on how the sources were unpacked.
 : > .scmversion
 # ... but this kernel's scripts/setlocalversion ignores .scmversion (it prints "+" for any git checkout past the tag): make it stop there.
@@ -83,6 +88,29 @@ done
 python3 \$P/sdw_sl7.py /build/src > /dev/null
 python3 \$P/sdw_link_skip.py /build/src > /dev/null
 python3 /host/kernel/isa_emu_patch/camera_7320.py /build/src
+python3 \$P/bt_fixes.py /build/src
+python3 \$P/x509_loader_pad.py /build/src
+# Backported stable/upstream/dessert patches (kernel/stable/series)
+if [ -f /host/kernel/stable/series ]; then
+  mkdir -p .gbos-stable
+  while read -r sp; do
+    [ -n "\$sp" ] || continue
+    if [ -f ".gbos-stable/\$sp" ]; then
+      echo "stable: already applied \$sp"
+    elif git apply --check -p1 "/host/kernel/stable/\$sp" 2>/dev/null; then
+      git apply -p1 "/host/kernel/stable/\$sp"
+      : > ".gbos-stable/\$sp"
+      echo "stable: applied \$sp"
+    elif git apply --reverse --check -p1 "/host/kernel/stable/\$sp" 2>/dev/null; then
+      : > ".gbos-stable/\$sp"
+      echo "stable: already upstream \$sp"
+    else
+      echo "stable: FAILED to apply \$sp" >&2
+      git apply --check -p1 "/host/kernel/stable/\$sp" >&2
+      exit 1
+    fi
+  done < /host/kernel/stable/series
+fi
 P=/host/kernel/kernelsu sh /host/kernel/kernelsu/apply.sh | tail -2
 P=/host/kernel/surface sh /host/kernel/surface/apply.sh
 P=/host/kernel/max98390 sh /host/kernel/max98390/apply.sh
@@ -131,13 +159,14 @@ make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=\$CC_BIN \\
 sh /host/kernel/make_stage0_initramfs.sh /build/modroot_all /build/out/gbos_stage0.cpio
 /build/src/scripts/config --file /build/out/.config --set-str INITRAMFS_SOURCE /build/out/gbos_stage0.cpio
 make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=\$CC_BIN olddefconfig > /dev/null
+[ -n "\$prev" ] && echo "\$prev" > /build/out/.version
 make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=\$CC_BIN -j$JOBS bzImage
 echo "BUILD OK"
 EOF
 
 # 5. the results
 mkdir -p "$ROOT/usb/out" "$ROOT/usb/kmod"
-docker run --rm -i --platform linux/amd64 -v "$VOL":/build -v "$ROOT":/host gbos-kbuild bash -s <<EOF
+"$CONTAINER" run --rm -i --platform linux/amd64 -v "$VOL":/build -v "$ROOT":/host gbos-kbuild bash -s <<EOF
 set -e
 cp /build/out/arch/x86/boot/bzImage /host/usb/out/BOOTX64.EFI
 # The module tree goes to usb/modules/lib/modules/<uname -r>/, the layout the release tarball

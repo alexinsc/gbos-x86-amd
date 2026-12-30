@@ -69,7 +69,7 @@ patches = [
         '\n'
         '\tpdm_data->acp_base = adata->acp_base;\n'
         '\truntime->private_data = pdm_data;\n'
-        '\treturn ret;\n',
+        '\treturn 0;\n',
         '\tret = snd_pcm_hw_constraint_step(runtime, 0,\n'
         '\t\t\t\t\t SNDRV_PCM_HW_PARAM_PERIOD_BYTES, 64);\n'
         '\tif (ret < 0) {\n'

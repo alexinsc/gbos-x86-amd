@@ -45,7 +45,7 @@ edit(UTL,
      'always append the DAI type to link names')
 
 edit(UTL,
-     "int asoc_sdw_parse_sdw_endpoints(struct snd_soc_card *card,\n",
+     "int asoc_sdw_parse_sdw_endpoints(struct device *dev,\n",
      "/* gbOS: BIOS-declared SoundWire peripheral that never enumerated (ghost amp on Surface Laptop 7 Intel) */\n"
      "static bool asoc_sdw_peripheral_unattached(const char *name)\n"
      "{\n"
@@ -63,22 +63,22 @@ edit(UTL,
      "\treturn unattached;\n"
      "}\n"
      "\n"
-     "int asoc_sdw_parse_sdw_endpoints(struct snd_soc_card *card,\n",
+     "int asoc_sdw_parse_sdw_endpoints(struct device *dev,\n",
      'helper asoc_sdw_peripheral_unattached')
 
 edit(UTL,
-     "\t\t\tcodec_name = asoc_sdw_get_codec_name(dev, codec_info, adr_link, i);\n"
-     "\t\t\tif (!codec_name)\n"
-     "\t\t\t\treturn -ENOMEM;\n",
+     "\t\t\tctx->ignore_internal_dmic |= codec_info->ignore_internal_dmic;\n\n"
+     "\t\t\tif (codec_info->count_sidecar",
      "\t\t\tcodec_name = asoc_sdw_get_codec_name(dev, codec_info, adr_link, i);\n"
      "\t\t\tif (!codec_name)\n"
      "\t\t\t\treturn -ENOMEM;\n"
-     "\n"
      "\t\t\tif (asoc_sdw_peripheral_unattached(codec_name)) {\n"
      "\t\t\t\tdev_info(dev, \"gbos: %s is declared by the BIOS but not attached, skipping it\\n\",\n"
      "\t\t\t\t\t codec_name);\n"
-     "\t\t\t\t(*num_devs)--; /* keep the codec_conf count in step with what is really added */\n"
+     "\t\t\t\t*num_devs -= adr_dev->num_endpoints; /* keep the codec_conf count in step with what is really added */\n"
      "\t\t\t\tcontinue;\n"
-     "\t\t\t}\n",
+     "\t\t\t}\n\n"
+     "\t\t\tctx->ignore_internal_dmic |= codec_info->ignore_internal_dmic;\n\n"
+     "\t\t\tif (codec_info->count_sidecar",
      'skip unattached peripherals when building DAI links')
 print('OK')
