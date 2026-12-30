@@ -17,4 +17,7 @@ ok 4G 4294967296; ok 2048M 2147483648; ok 512m 536870912
 bad 0%; bad 201%; bad abc; bad 0G; bad 10M; bad -1G; bad 4T; bad '%'
 grep -q '^gbos_zram_setup$' "$ROOT/usb/hook.sh"
 grep -q '^#ZRAM=1$' "$ROOT/usb/gbos.cfg"
+sed -n '/^gbos_zram_setup() {/,/^}/p' "$ROOT/usb/hook.sh" > "$TMP/setup.sh"
+grep -q 'mdev -s' "$TMP/setup.sh" || { echo "FAIL: gbos_zram_setup missing mdev -s for /dev/zram0" >&2; exit 1; }
+grep -q 'mknod -m 0660 /dev/zram0 b' "$TMP/setup.sh" || { echo "FAIL: gbos_zram_setup missing mknod fallback from \$_zs/dev" >&2; exit 1; }
 echo "zram tests passed"

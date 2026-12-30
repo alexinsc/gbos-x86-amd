@@ -165,6 +165,15 @@ gbos_zram_setup() {
   [ -n "$_zb" ] || return 0
   _zs=/sys/block/zram0
   [ -e $_zs/disksize ] || modprobe zram 2>/dev/null
+  if [ -e $_zs/disksize ] && [ ! -b /dev/zram0 ]; then
+    mdev -s 2>/dev/null || true
+    if [ ! -b /dev/zram0 ] && [ -r $_zs/dev ]; then
+      _zmm=$(cat $_zs/dev 2>/dev/null)
+      case "$_zmm" in
+        [0-9]*:[0-9]*) mknod -m 0660 /dev/zram0 b "${_zmm%:*}" "${_zmm#*:}" 2>/dev/null || true ;;
+      esac
+    fi
+  fi
   [ -e $_zs/disksize ] && [ -b /dev/zram0 ] || { log "hook: ZRAM: no zram0 device (zram module missing?): zram swap off"; return 1; }
   _za=${ZRAM_ALGO:-lz4}
   if grep -qw "$_za" $_zs/comp_algorithm 2>/dev/null; then echo "$_za" > $_zs/comp_algorithm 2>/dev/null

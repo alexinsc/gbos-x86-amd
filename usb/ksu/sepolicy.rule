@@ -461,3 +461,4 @@ dontaudit vmlauncher_app sysfs file { getattr open read }
 dontaudit kernel init dir { open read search }
 dontaudit kernel rootfs dir { add_name }
 dontaudit kernel rootfs file { create write }
+dontaudit bluetooth privapp_data_file dir { getattr search }
