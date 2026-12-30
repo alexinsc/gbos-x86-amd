@@ -52,18 +52,27 @@ if command -v getprop >/dev/null 2>&1 && [ "$(getprop ro.gbos.isa_hot_patches)" 
   done
   if [ -n "$_ih_cands" ]; then
     _ih_hashes=$(sha256sum $_ih_cands 2>/dev/null)
-    for _spec in \
-      "/apex/com.android.runtime/lib64/bionic/libc.so:cb7b088eaf73ea0100a91d4c40052c519bb5809e64e1dd1168604bfeb74bea91:/postinstall/gbos/patched/libc.so" \
-      "/apex/com.android.runtime/bin/linker64:72a818e0c73483b9b6946348d089a5009f8a1fc9067f533f75a4083cc6161856:/postinstall/gbos/patched/linker64" \
-      "/apex/com.android.media.swcodec/lib64/libFraunhoferAAC.so:563e55c24db2b840885e899b355ee9e2e143c32e07f341dc2f8ba78a61ad2c0f:/postinstall/gbos/patched/libFraunhoferAAC.so"; do
-      _t=${_spec%%:*}; _rest=${_spec#*:}; _w=${_rest%%:*}; _p=${_rest#*:}
-      [ -f "$_t" ] && [ -f "$_p" ] || continue
-      _h=$(printf '%s\n' "$_ih_hashes" | awk -v f="$_t" '$2 == f { print $1; exit }')
-      if [ "$_h" = "$_w" ]; then
-        mount -o bind "$_p" "$_t" && log -t gbos "apex_patch: isa_hot patched $_t" || log -t gbos "apex_patch: isa_hot bind FAILED $_t"
+    while read -r _ih_h _ih_f; do
+      [ -n "$_ih_f" ] || continue
+      case "$_ih_f" in
+        /apex/com.android.runtime/lib64/bionic/libc.so)
+          _w=cb7b088eaf73ea0100a91d4c40052c519bb5809e64e1dd1168604bfeb74bea91
+          _p=/postinstall/gbos/patched/libc.so ;;
+        /apex/com.android.runtime/bin/linker64)
+          _w=72a818e0c73483b9b6946348d089a5009f8a1fc9067f533f75a4083cc6161856
+          _p=/postinstall/gbos/patched/linker64 ;;
+        /apex/com.android.media.swcodec/lib64/libFraunhoferAAC.so)
+          _w=563e55c24db2b840885e899b355ee9e2e143c32e07f341dc2f8ba78a61ad2c0f
+          _p=/postinstall/gbos/patched/libFraunhoferAAC.so ;;
+        *) continue ;;
+      esac
+      if [ "$_ih_h" = "$_w" ]; then
+        mount -o bind "$_p" "$_ih_f" && log -t gbos "apex_patch: isa_hot patched $_ih_f" || log -t gbos "apex_patch: isa_hot bind FAILED $_ih_f"
       else
-        log -t gbos "apex_patch: isa_hot $_t left alone (sha256 $_h)"
+        log -t gbos "apex_patch: isa_hot $_ih_f left alone (sha256 $_ih_h)"
       fi
-    done
+    done <<EOF
+$_ih_hashes
+EOF
   fi
 fi
