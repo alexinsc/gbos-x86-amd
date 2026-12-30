@@ -4,22 +4,28 @@
 #
 #   tools/radv-android/build_vaapi.sh [OUT_DIR]   -> OUT_DIR/radeonsi_drv_video.so (default build/vaapi)
 #
-# Reuses the gbos-radvbuild image and gbos-swsr volume (NDK r30, AOSP headers, Mesa b888682c, libdrm 2.4.133).
+# Reuses the gbos-radvbuild image and gbos-swsr volume (NDK r30, AOSP headers, Mesa 26.3.3, libdrm 2.4.134).
 # Uses its own sysroot (/w/sys-va for libva 2.22.0 headers) and build dir (/w/mesa-b-vaapi) so it never
 # touches /w/mesa-b-amd or /w/sys. Zero LLVM: builds radeonsi video decode + ACO encode/VideoProc.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
+JOBS=${JOBS:-$(nproc)}
+CONTAINER=${CONTAINER:-$(command -v docker || command -v podman || true)}
+[ -n "$CONTAINER" ] || { echo "neither docker nor podman is installed" >&2; exit 1; }
 OUT=${1:-$HERE/../../build/vaapi}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 
-docker image inspect gbos-radvbuild >/dev/null 2>&1 || {
+"$CONTAINER" image inspect gbos-radvbuild >/dev/null 2>&1 || {
   echo "ERROR: gbos-radvbuild image missing (run tools/radv-android/build.sh once first)" >&2
   exit 1
 }
-docker volume create gbos-swsr >/dev/null
+"$CONTAINER" volume inspect gbos-swsr >/dev/null 2>&1 || "$CONTAINER" volume create gbos-swsr >/dev/null
+IMG=gbos-radvbuild
+"$CONTAINER" image inspect localhost/gbos-radvbuild >/dev/null 2>&1 && IMG=localhost/gbos-radvbuild
 
-docker run --rm --platform linux/amd64 -e KEEP_BUILD="${KEEP_BUILD:-1}" -e LTO="${LTO:-0}" -v gbos-swsr:/w -v "$HERE":/h:ro -v "$OUT":/out gbos-radvbuild sh -ec '
+"$CONTAINER" run --rm --platform linux/amd64 -e KEEP_BUILD="${KEEP_BUILD:-1}" -e LTO="${LTO:-0}" -e JOBS="$JOBS" -v gbos-swsr:/w -v "$HERE":/h:ro,z -v "$OUT":/out:z "$IMG" sh -ec '
   set -e
   cd /w
+  git config --global --add safe.directory "*"
   NDK=/w/android-ndk-r30
   [ -d "$NDK" ] || { echo "missing $NDK in gbos-swsr (run tools/radv-android/build.sh first)" >&2; exit 1; }
   [ -f /w/mesa/meson.build ] || { echo "missing /w/mesa in gbos-swsr (run tools/radv-android/build.sh first)" >&2; exit 1; }
@@ -287,7 +293,7 @@ libdir=/w/sys-va/lib
 
 Name: libdrm_amdgpu
 Description: Userspace interface to kernel DRM services for amdgpu (static, handle_table isolated)
-Version: 2.4.133
+Version: 2.4.134
 Requires: libdrm
 Libs: -L\${libdir} -ldrm_amdgpu -pthread
 Cflags: -I\${includedir} -I\${includedir}/libdrm -pthread
@@ -302,7 +308,9 @@ EOF
   (cd /w/mesa && python3 /h/patch_mesa.py vaapi)
 
   MB=/w/mesa-b-vaapi
-  BUILD_KEY="vaapi-1.22.0-radeonsi-all-v2-lto${LTO:-0}"
+  MESA_REV=$(git -C /w/mesa rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+  CROSS_HASH=$(sha256sum /w/cross.txt | cut -c1-12)
+  BUILD_KEY="vaapi-1.22.0-radeonsi-all-v2-$MESA_REV-$CROSS_HASH-lto${LTO:-0}"
   LTO_ARGS=
   if [ "${LTO:-0}" = 1 ]; then
     LTO_ARGS="-Db_lto=true -Db_lto_mode=thin"
@@ -330,7 +338,7 @@ EOF
     >/w/mesa-vaapi-setup.log 2>&1 || { tail -60 /w/mesa-vaapi-setup.log; exit 1; }
   echo "$BUILD_KEY" > "$MB.key"
 
-  ninja -C "$MB" -j"$(nproc)" >/w/mesa-vaapi-build.log 2>&1 || { tail -60 /w/mesa-vaapi-build.log; exit 1; }
+  ninja -C "$MB" -j"$JOBS" >/w/mesa-vaapi-build.log 2>&1 || { tail -60 /w/mesa-vaapi-build.log; exit 1; }
 
   F=$(find "$MB/src/gallium/targets/va" -maxdepth 1 -type f -name "*gallium_drv_video.so" | head -n 1)
   [ -f "$F" ] || { echo "ERROR: gallium_drv_video.so not found in $MB/src/gallium/targets/va" >&2; ls -la "$MB/src/gallium/targets/va"; exit 1; }

@@ -10,15 +10,18 @@
 # Needs no device libraries: Mesa's `android-stub` option links against stub liblog/libcutils/libhardware/libnativewindow/libsync (their
 # real versions on the device are used at run time); only the AOSP headers are needed, which tools/swiftshader-android/build.sh
 # already fetched into the docker volume gbos-swsr (run that once first, or let this script fetch them: same pinned commits).
-# Downloads (once, into the docker volume gbos-swsr): Android NDK r30 (~739 MB, dl.google.com), Mesa main b888682c (~400 MB, gitlab.freedesktop.org),
-# libdrm 2.4.133 (~10 MB), meson wraps for expat/zlib (a few MB, wrapdb.mesonbuild.com).
+# Downloads (once, into the container volume gbos-swsr): Android NDK r30 (~739 MB, dl.google.com), Mesa 26.3.3 (~400 MB, gitlab.freedesktop.org),
+# libdrm 2.4.134 (~10 MB), meson wraps for expat/zlib (a few MB, wrapdb.mesonbuild.com).
 # No LLVM: RADV compiles shaders with its own ACO compiler.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 VK=${VK:-amd}
+JOBS=${JOBS:-$(nproc)}
+CONTAINER=${CONTAINER:-$(command -v docker || command -v podman || true)}
+[ -n "$CONTAINER" ] || { echo "neither docker nor podman is installed" >&2; exit 1; }
 case $VK in amd) NAME=radv; LIB=libvulkan_radeon.so;; intel_hasvk) NAME=hasvk; LIB=libvulkan_intel_hasvk.so;; *) echo "VK=amd or intel_hasvk"; exit 2;; esac
 OUT=${1:-$HERE/../../build/$NAME}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
-docker build --platform linux/amd64 -q -t gbos-radvbuild - <<'DOCKERFILE' >/dev/null
+"$CONTAINER" build --platform linux/amd64 -q -t gbos-radvbuild - <<'DOCKERFILE' >/dev/null
 FROM --platform=linux/amd64 debian:trixie-slim
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates unzip git ninja-build meson pkgconf bison flex \
     python3 python3-mako python3-yaml python3-packaging python3-ply glslang-tools xz-utils make file binutils build-essential cmake >/dev/null && rm -rf /var/lib/apt/lists/*
@@ -27,9 +30,12 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends llvm-19
     libllvmspirvlib-19-dev spirv-tools libdrm-dev zlib1g-dev libexpat1-dev libzstd-dev >/dev/null && rm -rf /var/lib/apt/lists/*
 WORKDIR /w
 DOCKERFILE
-docker volume create gbos-swsr >/dev/null
-docker run --rm --platform linux/amd64 -e KEEP_BUILD="${KEEP_BUILD:-0}" -e MARCH="${MARCH:-}" -e LTO="${LTO:-0}" -e VK=$VK -e NAME=$NAME -e LIB=$LIB -v gbos-swsr:/w -v "$HERE":/h:ro -v "$OUT":/out gbos-radvbuild sh -ec '
+"$CONTAINER" volume inspect gbos-swsr >/dev/null 2>&1 || "$CONTAINER" volume create gbos-swsr >/dev/null
+IMG=gbos-radvbuild
+"$CONTAINER" image inspect localhost/gbos-radvbuild >/dev/null 2>&1 && IMG=localhost/gbos-radvbuild
+"$CONTAINER" run --rm --platform linux/amd64 -e KEEP_BUILD="${KEEP_BUILD:-0}" -e MARCH="${MARCH:-}" -e LTO="${LTO:-0}" -e JOBS="$JOBS" -e VK=$VK -e NAME=$NAME -e LIB=$LIB -v gbos-swsr:/w -v "$HERE":/h:ro,z -v "$OUT":/out:z "$IMG" sh -ec '
   cd /w
+  git config --global --add safe.directory "*"
   NDK=/w/android-ndk-r30
   if [ ! -d $NDK ]; then
     curl -fL --retry 5 -o ndk.zip https://dl.google.com/android/repository/android-ndk-r30-linux.zip
@@ -51,28 +57,33 @@ docker run --rm --platform linux/amd64 -e KEEP_BUILD="${KEEP_BUILD:-0}" -e MARCH
   INC="$A/libhardware/include:$A/libhardware/include_all:$A/core/libcutils/include:$A/core/libsync/include:$A/core/libsystem/include:$A/core/libutils/include:$A/core/liblog/include:$A/core/libvndksupport/include:$A/native/libs/nativewindow/include:$A/native/libs/arect/include:$A/native/vulkan/include"
   export CPLUS_INCLUDE_PATH=$INC C_INCLUDE_PATH=$INC
   # Mesa and libdrm, pinned; refresh old checkouts in this persistent volume.
-  # 26.2.5 lacks radv/android deferred swapchain binding (f7a95102, main only): it crashes in radv_BindImageMemory2
-  MESA_TAG=b888682cba909c477f405e377cee881ca68e289d
-  DRM_TAG=libdrm-2.4.133
-  if [ -d mesa/.git ]; then
-    git -C mesa remote get-url origin >/dev/null 2>&1 || git -C mesa remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
-    git -C mesa fetch -q --depth 1 origin $MESA_TAG
-    git -C mesa checkout -q -f $MESA_TAG
-    git -C mesa clean -fdx
-  else
+  # mesa-26.3.3 includes radv/android deferred swapchain binding (f7a95102); 26.2.5 lacked it and crashed in radv_BindImageMemory2.
+  MESA_TAG=mesa-26.3.3
+  DRM_TAG=libdrm-2.4.134
+  if [ ! -d mesa/.git ]; then
     rm -rf mesa
     git init -q mesa
     git -C mesa remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
-    git -C mesa fetch -q --depth 1 origin $MESA_TAG
-    git -C mesa checkout -q -f FETCH_HEAD
+  else
+    git -C mesa remote get-url origin >/dev/null 2>&1 || git -C mesa remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
   fi
+  case "$MESA_TAG" in
+    *[!0-9a-f]*|""|?|??|???|????|?????|??????)
+      git -C mesa fetch -q --depth 1 --force origin tag "$MESA_TAG"
+      ;;
+    *)
+      git -C mesa fetch -q --depth 1 origin "$MESA_TAG"
+      ;;
+  esac
+  git -C mesa checkout -q -f FETCH_HEAD
+  git -C mesa clean -fdx
   if [ -d drm/.git ]; then
-    git -C drm fetch -q --depth 1 origin tag $DRM_TAG
-    git -C drm checkout -q -f $DRM_TAG
+    git -C drm fetch -q --depth 1 --force origin tag "$DRM_TAG"
+    git -C drm checkout -q -f "$DRM_TAG"
     git -C drm clean -fdx
   else
     rm -rf drm
-    git clone -q --depth 1 --branch $DRM_TAG https://gitlab.freedesktop.org/mesa/drm.git drm
+    git clone -q --depth 1 --branch "$DRM_TAG" https://gitlab.freedesktop.org/mesa/drm.git drm
   fi
   TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
   SDK=34
@@ -104,7 +115,7 @@ EOF
   meson setup drm-b drm --cross-file cross.txt --prefix=/w/sys --libdir=lib --default-library=static -Dintel=disabled -Dradeon=disabled -Damdgpu=enabled \
     -Dnouveau=disabled -Dvmwgfx=disabled -Dfreedreno=disabled -Dvc4=disabled -Detnaviv=disabled -Dexynos=disabled -Domap=disabled -Dtegra=disabled \
     -Dudev=false -Dcairo-tests=disabled -Dvalgrind=disabled -Dtests=false -Dman-pages=disabled -Dinstall-test-programs=false >/w/drm-setup.log 2>&1 || { tail -30 /w/drm-setup.log; exit 1; }
-  ninja -C drm-b install >/w/drm-build.log 2>&1 || { tail -30 /w/drm-build.log; exit 1; }
+  ninja -C drm-b -j"$JOBS" install >/w/drm-build.log 2>&1 || { tail -30 /w/drm-build.log; exit 1; }
   export PKG_CONFIG_PATH=/w/sys/lib/pkgconfig PKG_CONFIG_LIBDIR=/w/sys/lib/pkgconfig
   cd mesa
   python3 /h/patch_mesa.py $VK
@@ -122,7 +133,7 @@ EOF
           -Dvideo-codecs= -Dbuild-tests=false -Dtools= -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dzstd=disabled \
           -Dvulkan-layers= -Dintel-rt=disabled -Dgallium-rusticl=false -Dteflon=false -Dperfetto=false >/w/mesa-host-setup.log 2>&1 \
           || { tail -40 /w/mesa-host-setup.log; exit 1; }
-        ninja -C /w/mesa-host-b install >/w/mesa-host-build.log 2>&1 || { tail -40 /w/mesa-host-build.log; exit 1; } )
+        ninja -C /w/mesa-host-b -j"$JOBS" install >/w/mesa-host-build.log 2>&1 || { tail -40 /w/mesa-host-build.log; exit 1; } )
       echo "$HK" > /w/mesa-host.key
     fi
     export PATH=/w/mesa-host/bin:$PATH
@@ -145,7 +156,7 @@ EOF
     -Dvideo-codecs= -Dgallium-va=disabled -Dxlib-lease=disabled -Dzstd=disabled -Dperfetto=false -Dmicrosoft-clc=disabled \
     -Dintel-rt=disabled -Dteflon=false -Dgallium-rusticl=false -Dtools= $CLC_ARGS >/w/mesa-setup.log 2>&1 || { tail -60 /w/mesa-setup.log; exit 1; }
   echo "$BUILD_KEY" > $MB.key
-  ninja -C $MB -j"$(nproc)" >/w/mesa-build.log 2>&1 || { tail -60 /w/mesa-build.log; exit 1; }
+  ninja -C $MB -j"$JOBS" >/w/mesa-build.log 2>&1 || { tail -60 /w/mesa-build.log; exit 1; }
   F=$(find $MB -name "$LIB" | head -n 1)
   $TC/llvm-strip --strip-unneeded -o /out/vulkan.$NAME.so "$F"
   ls -l /out/vulkan.$NAME.so; sha256sum /out/vulkan.$NAME.so
