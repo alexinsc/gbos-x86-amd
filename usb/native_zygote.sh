@@ -26,6 +26,7 @@
 N=$1
 L=${GBOS_NZ_LOGDIR:-/postinstall/gbos/logs/boot-$N}
 P=${GBOS_NZ_PROC:-/proc}
+_nz_fixed_sleep=${GBOS_NZ_SLEEP+1}
 SLEEP=${GBOS_NZ_SLEEP:-5}
 O=$L/native-zygote.txt
 NS=android_os
@@ -86,6 +87,6 @@ while :; do
   done
   tick=$((tick + 1))
   [ -n "$GBOS_NZ_TICKS" ] && [ $tick -ge "$GBOS_NZ_TICKS" ] && break
-  sleep $SLEEP
+  if [ -z "$_nz_fixed_sleep" ] && [ -n "$flag_ok" ]; then sleep 15; else sleep $SLEEP; fi
 done
 log "native_zygote.sh end"

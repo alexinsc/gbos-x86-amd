@@ -1060,6 +1060,7 @@ gbos_powerhint_tune
 # Native AMD powertool.rc override: Google's /vendor/bin/powertool is Intel-only and exits 1 on every
 # vendor.powerhal.socslider transition (112 failed execs in boot-16). Route those hooks to optimize.sh powertool.
 gbos_amd_powertool_rc() {
+  GBOS_AMD_POWERTOOL_ACTIVE=0
   [ "${GPU_VK:-}" = radv ] && [ "${RADV_CPU_BALANCED:-0}" = 1 ] || return 0
   _pt_src=${NEWROOT:-/new}/vendor/etc/init/powertool.rc
   [ -f "$_pt_src" ] || return 0
@@ -1081,7 +1082,7 @@ on property:vendor.powerhal.socslider=*
 EOF
   chmod 0644 "$_pt_tmp"
   mount --bind "$_pt_tmp" "$_pt_src" \
-    && log "hook: powertool.rc overridden with AMD CPU/GPU handler (optimize.sh powertool)" \
+    && { GBOS_AMD_POWERTOOL_ACTIVE=1; log "hook: powertool.rc overridden with AMD CPU/GPU handler (optimize.sh powertool)"; } \
     || log "hook: powertool.rc bind FAILED"
 }
 gbos_amd_powertool_rc
@@ -1609,13 +1610,20 @@ fi
   # TOUCHPAD_FLICK=0 in gbos.cfg turns it off.
   # The Trusty security VM never answers here (software KeyMint/Gatekeeper replace it) but spins one CPU core at 100%: stopped once
   # booted. TRUSTY_VM=1 in gbos.cfg keeps it running (for debugging).
-  if [ "${TRUSTY_VM:-0}" = 1 ]; then TRUSTYSTOP="# gbos: Trusty VM kept (TRUSTY_VM=1)"; else TRUSTYSTOP="stop trusty_security_protected_vm_launcher"; fi
+  if [ "${TRUSTY_VM:-0}" = 1 ]; then
+    TRUSTYSTART="    start trusty_security_protected_vm_launcher"
+    TRUSTYSTOP="# gbos: Trusty VM kept (TRUSTY_VM=1)"
+  else
+    TRUSTYSTART="    # gbos: Trusty VM skipped (TRUSTY_VM=0; software KeyMint/Gatekeeper active)"
+    TRUSTYSTOP="stop trusty_security_protected_vm_launcher"
+  fi
   # gbos_skip_setup marks setup as done (user_setup_complete, device_provisioned, ro.setupwizard.mode=DISABLED): only with SKIP_SETUP=1.
   if [ "${SKIP_SETUP:-1}" != 0 ]; then SKIPSETUP_START="    start gbos_skip_setup"; else SKIPSETUP_START="    # gbos: SetupWizard runs (SKIP_SETUP=0)"; fi
   # CPU governor/EPP after boot (gbos_cpu_power in optimize.sh): with a hardware GPU, undo the boot-time "performance" at
   # boot_completed. exec, so it is done before powertool's own boot_completed exec (vendor rc), which then sets Google's default.
   # Software rendering or CPU_PERFORMANCE=1: kept at "performance" (optimize.sh re-applies it after powertool).
   if [ "${CPUPERF:-0}" = 1 ]; then CPURC="# gbos: CPU kept at performance (software rendering or CPU_PERFORMANCE=1), see optimize.sh"
+  elif [ "${GBOS_AMD_POWERTOOL_ACTIVE:-0}" = 1 ]; then CPURC="# gbos: AMD powertool sets balanced CPU/EPP at boot_completed"
   else CPURC="exec u:r:shell:s0 root root -- /system/bin/sh /postinstall/gbos/optimize.sh cpu balanced"; fi
   # The Surface sleep guard is a daemon and must not be restarted on other laptops. The Latitude camera bridge is opt-in.
   if grep -qi 'Surface' /sys/class/dmi/id/product_name 2>/dev/null; then
@@ -1710,7 +1718,26 @@ fi
   gbos_ath11k_wifi_tuning
   gbos_mt7921_wifi_tuning
   gbos_apps_rc
+# Quiesce unbound FocalTech USB Fingerprint Bridge (2808:a658) which otherwise disconnects/resets every ~22s
+# when Android probes /dev/bus/usb without a driver (11 resets in boot-23). Opt-out: USB_FP_QUIESCE=0.
+gbos_usb_fp_quiesce() {
+  [ "${USB_FP_QUIESCE:-1}" = 0 ] && return 0
+  for _uf_d in ${GBOS_SYS_USB:-/sys/bus/usb/devices}/*; do
+    [ -r "$_uf_d/idVendor" ] && [ -r "$_uf_d/idProduct" ] || continue
+    [ "$(cat "$_uf_d/idVendor" 2>/dev/null)" = "2808" ] || continue
+    [ "$(cat "$_uf_d/idProduct" 2>/dev/null)" = "a658" ] || continue
+    _uf_bound=0
+    for _uf_i in "$_uf_d"/*:*/driver "$_uf_d":*/driver; do
+      [ -e "$_uf_i" ] && { _uf_bound=1; break; }
+    done
+    [ "$_uf_bound" = 0 ] || continue
+    if [ -w "$_uf_d/authorized" ] && echo 0 > "$_uf_d/authorized" 2>/dev/null; then
+      log "hook: usb: deauthorized unbound FocalTech FP bridge ${_uf_d##*/} (2808:a658)"
+    fi
+  done
+}
   gbos_sepolicy_rc
+  gbos_usb_fp_quiesce
   FPRC=
   if [ "${FINGERPRINT:-1}" != 0 ]; then
     if [ -x "$G/gbos_fp" ]; then
@@ -1891,6 +1918,8 @@ $GBOS_GPU_IRQ_LINK
 on post-fs-data
 $IDCRC
 $GBOS_IPTS_IDC_START
+on property:persist.zygote.zygote_next.start_on_boot=true
+    setprop persist.zygote.zygote_next.start_on_boot false
 on boot
     setprop persist.zygote.zygote_next.start_on_boot false
     start gbos_nativezygote
@@ -1927,7 +1956,7 @@ $GBOS_DEBUG_DIAGNOSTIC_START
 # update_engine runs normally to satisfy GMS binder without crashing
 
 # Skip SetupWizard completely and launch desktop (animations/blur are handled by optimize.sh, software rendering only)
-service gbos_skip_setup /system/bin/sh -c "sleep 1; settings put --user 0 secure user_setup_complete 1; settings put --user 10 secure user_setup_complete 1; settings put secure user_setup_complete 1; settings put global device_provisioned 1; settings put global setup_wizard_has_run 1; settings put global enable_freeform_support 1; settings put global ota_disable_automatic_update 1; settings put global auto_system_update 0; setprop ro.setupwizard.mode DISABLED; am start --user 10 -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null; am start -n com.google.android.apps.nexuslauncher/.NexusLauncherActivity -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null"
+service gbos_skip_setup /system/bin/sh -c "sleep 1; settings put --user 0 secure user_setup_complete 1; settings put --user 10 secure user_setup_complete 1; settings put secure user_setup_complete 1; settings put global device_provisioned 1; settings put global setup_wizard_has_run 1; settings put global enable_freeform_support 1; settings put global ota_disable_automatic_update 1; settings put global auto_system_update 0; setprop ro.setupwizard.mode DISABLED; am start --user 10 -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null; am start --user 10 -n com.google.android.apps.nexuslauncher/.NexusLauncherActivity -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null || true"
     user root
     group root
     seclabel u:r:shell:s0
@@ -2022,7 +2051,7 @@ service gbos_wmsize /system/bin/wm size $WMSIZE
 # CPU power and temperature, 90 s after boot: cpufreq driver/governor/EPP per policy (gbos_cpu_power in optimize.sh, then Google's
 # powertool), the thermal zones and their temperatures (millidegrees C), the gbos-cpu kernel log lines, the thermal/power properties
 # and what Android's thermal HAL reports. No shell variables here: init reads $ in an .rc line as a property.
-service gbos_powerdiag /system/bin/sh -c "sleep 90; ( grep . /sys/devices/system/cpu/intel_pstate/status /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null; grep . /sys/devices/system/cpu/cpufreq/policy*/scaling_driver /sys/devices/system/cpu/cpufreq/policy*/scaling_governor /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq 2>/dev/null; echo === THERMAL ZONES ===; grep . /sys/class/thermal/thermal_zone*/type /sys/class/thermal/thermal_zone*/temp 2>/dev/null || echo no_thermal_zones; echo === AMDGPU DPM ===; grep . /sys/class/drm/card*/device/power_dpm_force_performance_level /sys/class/drm/card*/device/pp_dpm_sclk /sys/class/drm/card*/device/pp_power_profile_mode 2>/dev/null; echo === PLATFORM PROFILE ===; grep . /sys/class/platform-profile/*/profile /sys/firmware/acpi/platform_profile /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy 2>/dev/null; echo === DISPLAY MODE ===; dumpsys display | grep -E 'DisplayDeviceInfo|mActiveMode|renderFrameRate|mDisplayInfo|refreshRateOverride' | head -n 40; echo === WIFI ===; /vendor/bin/iw reg get 2>/dev/null | head -n 12; /vendor/bin/iw dev wlan0 get power_save 2>/dev/null; /vendor/bin/iw dev wlan0 link 2>/dev/null; cmd wifi status 2>/dev/null | head -n 15; dmesg | grep -E 'gbos-cpu|x86_pkg_temp|amdgpu DPM'; getprop | grep -E 'thermal|powertool|powerhal|gbos'; dumpsys thermalservice ) > /postinstall/gbos/logs/boot-$N/power.txt 2>&1"
+service gbos_powerdiag /system/bin/sh -c "sleep 90; ( grep . /sys/devices/system/cpu/intel_pstate/status /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null; grep . /sys/devices/system/cpu/cpufreq/policy*/scaling_driver /sys/devices/system/cpu/cpufreq/policy*/scaling_governor /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq 2>/dev/null; echo === THERMAL ZONES ===; grep . /sys/class/thermal/thermal_zone*/type /sys/class/thermal/thermal_zone*/temp 2>/dev/null || echo no_thermal_zones; echo === AMDGPU DPM ===; grep . /sys/class/drm/card*/device/power_dpm_force_performance_level /sys/class/drm/card*/device/pp_dpm_sclk /sys/class/drm/card*/device/pp_power_profile_mode 2>/dev/null; echo === PLATFORM PROFILE ===; grep . /sys/class/platform-profile/*/profile /sys/firmware/acpi/platform_profile /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy 2>/dev/null; echo === DISPLAY MODE ===; dumpsys display | grep -E 'DisplayDeviceInfo|mActiveMode|renderFrameRate|mDisplayInfo|refreshRateOverride' | head -n 40; echo === WIFI ===; /vendor/bin/iw reg get 2>/dev/null | head -n 12; /vendor/bin/iw dev wlan0 get power_save 2>/dev/null; /vendor/bin/iw dev wlan0 link 2>/dev/null; cmd wifi status 2>/dev/null | head -n 15; dmesg | grep -E 'gbos-cpu|x86_pkg_temp|amdgpu DPM'; getprop | grep -E 'thermal|powertool|powerhal|gbos'; echo === WAKEUP SOURCES ===; head -n 40 /sys/kernel/debug/wakeup_sources 2>/dev/null || grep -H . /sys/class/wakeup/wakeup*/name /sys/class/wakeup/wakeup*/active_count /sys/class/wakeup/wakeup*/total_time_ms 2>/dev/null | head -n 60; dumpsys thermalservice ) > /postinstall/gbos/logs/boot-$N/power.txt 2>&1"
     user root
     group root
     seclabel u:r:shell:s0
@@ -2154,7 +2183,7 @@ on init && property:trusty.security_vm.enabled=1
 on early-fs
 $GBOS_KVM_TRACE_SETUP
     # Boot the Trusty VM before any KeyMint/StrongBox client connects (vsock startup race).
-    start trusty_security_protected_vm_launcher
+$TRUSTYSTART
 $GBOS_KVM_TRACE_ON
 
 on post-fs
@@ -2169,6 +2198,8 @@ $GBOS_APPCAST_START
     # KernelSU: the daemon has to be in /data/adb before the kernel's own init.rc runs it.
 $GBOS_SEPOLICY_EXEC
     start gbos_ksu
+on shutdown
+    exec u:r:shell:s0 root root -- /system/bin/sh -c "pkill -9 -x virtmgr 2>/dev/null || killall -9 virtmgr 2>/dev/null || true"
 RC
   # Conscrypt (and identical) APEX libcrypto: the APEX is signed, so patch a copy and bind it over the
   # original once apexd has activated every APEX (init.rc's "wait_for_prop apexd.status activated" is in
@@ -2653,6 +2684,19 @@ gbos_effects_mipi /new/vendor/etc/camera /tmp/vcam; case $? in
   0) log "hook: camera effects: effect_config_mipi.json added for the libcamera cameras ($(ls /new/vendor/etc/camera | wc -l) entries)" ;;
   2) log "hook: camera effects: effect_config_mipi.json NOT added (copy or mount failed)" ;;
 esac
+gbos_camera_legacy_wrapper_gate() {
+  [ "${CAMERA_LEGACY_WRAPPER:-0}" = 1 ] || [ "${CAMERA_BRIDGE:-0}" = 1 ] && return 0
+  _clw_rc=${NEWROOT:-/new}/vendor/etc/init/android.hardware.camera.provider@2.7-service-legacy-wrapper.rc
+  [ -f "$_clw_rc" ] || return 0
+  _clw_sys=${GBOS_SYSFS_ROOT:-/sys}
+  for _clw_s in "$_clw_sys"/class/video4linux/v4l-subdev* "$_clw_sys"/bus/pci/drivers/intel-ipu*/*:*; do
+    [ -e "$_clw_s" ] && return 0
+  done
+  : > "${GBOS_TMP:-/tmp}/empty-cam-legacy.rc"
+  mount --bind "${GBOS_TMP:-/tmp}/empty-cam-legacy.rc" "$_clw_rc" \
+    && log "hook: camera: disabled unused legacy-wrapper provider (no MIPI/IPU sensors)"
+}
+gbos_camera_legacy_wrapper_gate
 # Only one Trusty VM may own CID 200: drop the plain launcher's auto-start so the on-demand
 # (accessor-registering) launcher runs it, falling back to non-protected by itself.
 R=/new/system_ext/etc/init/desktop-trusty_security_vm_launcher.rc

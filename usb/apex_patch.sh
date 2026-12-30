@@ -5,39 +5,65 @@
 # and the patched file; a copy with any other hash is left alone and logged, so a new Google build shows up here.
 M=/postinstall/gbos/patched/MANIFEST
 [ -f $M ] || { log -t gbos "apex_patch: $M missing"; exit 0; }
+_prev_p=
+ours=
+_patched=" "
 while read -r kind rel want file rest; do
   [ "$kind" = apex ] || continue
   P=/postinstall/gbos/$file
   [ -f $P ] || { log -t gbos "apex_patch: $P missing"; continue; }
-  # several apex lines may name the same file (our BoringSSL replaces more than one original): a copy bound by an earlier line is skipped
-  ours=$(sha256sum $P | cut -d' ' -f1)
+  # several apex lines may name the same file (our BoringSSL replaces more than one original): cache ours hash and skip bound targets
+  if [ "$P" != "$_prev_p" ]; then
+    _prev_p=$P
+    ours=$(sha256sum "$P" | cut -d' ' -f1)
+  fi
+  _cands=""
   for d in /apex/*; do
     case $d in *@*) continue;; esac
     f=$d/$rel
-    [ -f $f ] || continue
-    have=$(sha256sum $f | cut -d' ' -f1)
-    [ "$have" = "$ours" ] && continue
+    [ -f "$f" ] || continue
+    case "$_patched" in *" $f "*) continue;; esac
+    _cands="$_cands $f"
+  done
+  [ -n "$_cands" ] || continue
+  _batch=$(sha256sum $_cands 2>/dev/null)
+  while read -r have f; do
+    [ -n "$f" ] || continue
+    [ "$have" = "$ours" ] && { _patched="$_patched$f "; continue; }
     if [ "$have" = "$want" ]; then
-      mount -o bind $P $f && log -t gbos "apex_patch: patched $f" || log -t gbos "apex_patch: bind FAILED $f"
+      mount -o bind "$P" "$f" && { _patched="$_patched$f "; log -t gbos "apex_patch: patched $f"; } || log -t gbos "apex_patch: bind FAILED $f"
     else
       log -t gbos "apex_patch: $f left alone (sha256 $have, patch is for $want)"
     fi
-  done
+  done <<EOF
+$_batch
+EOF
 done < $M
 
 # Opt-in hot Zen 3 isa_emu bypasses (ISA_HOT_PATCHES=1 in gbos.cfg -> ro.gbos.isa_hot_patches=1)
 if command -v getprop >/dev/null 2>&1 && [ "$(getprop ro.gbos.isa_hot_patches)" = 1 ]; then
+  _ih_cands=""
   for _spec in \
     "/apex/com.android.runtime/lib64/bionic/libc.so:cb7b088eaf73ea0100a91d4c40052c519bb5809e64e1dd1168604bfeb74bea91:/postinstall/gbos/patched/libc.so" \
-    "/apex/com.android.runtime/bin/linker64:72a818e0c73483b9b6946348d689a5009f8a1fc9067f533f75a4083cc6161856:/postinstall/gbos/patched/linker64" \
+    "/apex/com.android.runtime/bin/linker64:72a818e0c73483b9b6946348d089a5009f8a1fc9067f533f75a4083cc6161856:/postinstall/gbos/patched/linker64" \
     "/apex/com.android.media.swcodec/lib64/libFraunhoferAAC.so:563e55c24db2b840885e899b355ee9e2e143c32e07f341dc2f8ba78a61ad2c0f:/postinstall/gbos/patched/libFraunhoferAAC.so"; do
-    _t=${_spec%%:*}; _rest=${_spec#*:}; _w=${_rest%%:*}; _p=${_rest#*:}
-    [ -f "$_t" ] && [ -f "$_p" ] || continue
-    _h=$(sha256sum "$_t" | cut -d' ' -f1)
-    if [ "$_h" = "$_w" ]; then
-      mount -o bind "$_p" "$_t" && log -t gbos "apex_patch: isa_hot patched $_t" || log -t gbos "apex_patch: isa_hot bind FAILED $_t"
-    else
-      log -t gbos "apex_patch: isa_hot $_t left alone (sha256 $_h)"
-    fi
+    _t=${_spec%%:*}; _rest=${_spec#*:}; _p=${_rest#*:}
+    [ -f "$_t" ] && [ -f "$_p" ] && _ih_cands="$_ih_cands $_t"
   done
+  if [ -n "$_ih_cands" ]; then
+    _ih_hashes=$(sha256sum $_ih_cands 2>/dev/null)
+    for _spec in \
+      "/apex/com.android.runtime/lib64/bionic/libc.so:cb7b088eaf73ea0100a91d4c40052c519bb5809e64e1dd1168604bfeb74bea91:/postinstall/gbos/patched/libc.so" \
+      "/apex/com.android.runtime/bin/linker64:72a818e0c73483b9b6946348d089a5009f8a1fc9067f533f75a4083cc6161856:/postinstall/gbos/patched/linker64" \
+      "/apex/com.android.media.swcodec/lib64/libFraunhoferAAC.so:563e55c24db2b840885e899b355ee9e2e143c32e07f341dc2f8ba78a61ad2c0f:/postinstall/gbos/patched/libFraunhoferAAC.so"; do
+      _t=${_spec%%:*}; _rest=${_spec#*:}; _w=${_rest%%:*}; _p=${_rest#*:}
+      [ -f "$_t" ] && [ -f "$_p" ] || continue
+      _h=$(printf '%s\n' "$_ih_hashes" | awk -v f="$_t" '$2 == f { print $1; exit }')
+      if [ "$_h" = "$_w" ]; then
+        mount -o bind "$_p" "$_t" && log -t gbos "apex_patch: isa_hot patched $_t" || log -t gbos "apex_patch: isa_hot bind FAILED $_t"
+      else
+        log -t gbos "apex_patch: isa_hot $_t left alone (sha256 $_h)"
+      fi
+    done
+  fi
 fi

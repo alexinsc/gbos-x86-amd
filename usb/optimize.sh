@@ -90,7 +90,9 @@ gbos_amd_powertool() {
     _pt_unlock() {
         [ "$_pt_locked" = 1 ] || return 0
         _pt_locked=0
-        if [ "$(cat "$_pt_state/lock/pid" 2>/dev/null)" = "$_pt_pid" ]; then
+        _ul_pid=""
+        read -r _ul_pid < "$_pt_state/lock/pid" 2>/dev/null || _ul_pid=""
+        if [ "$_ul_pid" = "$_pt_pid" ]; then
             rm -f "$_pt_state/lock/pid" 2>/dev/null
             rmdir "$_pt_state/lock" 2>/dev/null || true
         fi
@@ -115,7 +117,8 @@ gbos_amd_powertool() {
         _pt_init_wait=0
         while ! mkdir "$_pt_state/lock" 2>/dev/null; do
             _pt_tries=$((_pt_tries + 1))
-            _lpid=$(cat "$_pt_state/lock/pid" 2>/dev/null || true)
+            _lpid=""
+            read -r _lpid < "$_pt_state/lock/pid" 2>/dev/null || _lpid=""
             case "$_lpid" in
                 ''|*[!0-9]*)
                     # Lock holder may still be initializing lock/pid; wait before breaking.
@@ -132,7 +135,8 @@ gbos_amd_powertool() {
                 *)
                     _pt_init_wait=0
                     if ! kill -0 "$_lpid" 2>/dev/null && [ ! -d "/proc/$_lpid" ]; then
-                        _cur_lpid=$(cat "$_pt_state/lock/pid" 2>/dev/null || true)
+                        _cur_lpid=""
+                        read -r _cur_lpid < "$_pt_state/lock/pid" 2>/dev/null || _cur_lpid=""
                         if [ "$_cur_lpid" = "$_lpid" ]; then
                             mv "$_pt_state/lock" "$_pt_state/lock.stale.$_pt_pid" 2>/dev/null \
                                 && rm -rf "$_pt_state/lock.stale.$_pt_pid" 2>/dev/null
@@ -157,14 +161,28 @@ gbos_amd_powertool() {
         return 0
     }
 
+    _pt_cancel_perf() {
+        if [ -f "$_pt_state/perf.pid" ]; then
+            _old_ppid=""
+            read -r _old_ppid < "$_pt_state/perf.pid" 2>/dev/null || _old_ppid=""
+            rm -f "$_pt_state/perf.pid" 2>/dev/null
+            case "$_old_ppid" in
+                ''|*[!0-9]*) ;;
+                *) [ "$_old_ppid" != "$_pt_pid" ] && kill "$_old_ppid" 2>/dev/null || true ;;
+            esac
+        fi
+    }
+
     _pt_read_seq() {
-        _cur_seq=$(cat "$_pt_state/seq" 2>/dev/null || true)
+        _cur_seq=""
+        [ -f "$_pt_state/seq" ] && read -r _cur_seq < "$_pt_state/seq" 2>/dev/null || _cur_seq=""
         case "$_cur_seq" in
             ''|*[!0-9]*) _cur_seq=0 ;;
         esac
     }
 
     _pt_next_seq() {
+        _pt_cancel_perf
         _pt_read_seq
         _pt_my_seq=$((_cur_seq + 1))
         printf '%s\n' "$_pt_my_seq" > "$_pt_state/seq.tmp.$$" 2>/dev/null \
@@ -176,7 +194,11 @@ gbos_amd_powertool() {
         _epp_val="$1"
         for _p in "$_pt_cpufreq"/policy*; do
             [ -f "$_p/energy_performance_preference" ] || continue
-            _gov=$(cat "$_p/scaling_governor" 2>/dev/null)
+            _cur_epp=""
+            read -r _cur_epp < "$_p/energy_performance_preference" 2>/dev/null || _cur_epp=""
+            [ "$_cur_epp" = "$_epp_val" ] && continue
+            _gov=""
+            read -r _gov < "$_p/scaling_governor" 2>/dev/null || _gov=""
             # amd-pstate-epp rejects non-performance EPP while governor is "performance" (EBUSY).
             if [ "$_epp_val" != performance ] && [ "$_gov" = performance ]; then
                 echo powersave > "$_p/scaling_governor" 2>/dev/null
@@ -190,15 +212,17 @@ gbos_amd_powertool() {
         _choices="$2"
         _cands="$3"
         [ -f "$_pf" ] && [ -w "$_pf" ] && [ -r "$_choices" ] || return 1
+        _ch=""
+        read -r _ch < "$_choices" 2>/dev/null || return 1
         _want=""
         for _cand in $_cands; do
-            if grep -qw "$_cand" "$_choices" 2>/dev/null; then
-                _want="$_cand"
-                break
-            fi
+            case " $_ch " in
+                *" $_cand "*) _want="$_cand"; break ;;
+            esac
         done
         [ -n "$_want" ] || return 1
-        _cur=$(cat "$_pf" 2>/dev/null)
+        _cur=""
+        read -r _cur < "$_pf" 2>/dev/null || _cur=""
         [ "$_cur" = "$_want" ] && return 0
         echo "$_want" > "$_pf" 2>/dev/null
     }
@@ -225,7 +249,9 @@ gbos_amd_powertool() {
     _pt_on_battery() {
         for _b in "$_pt_psy"/BAT*/status; do
             [ -f "$_b" ] || continue
-            [ "$(cat "$_b" 2>/dev/null)" = Discharging ] && return 0
+            _bst=""
+            read -r _bst < "$_b" 2>/dev/null || _bst=""
+            [ "$_bst" = Discharging ] && return 0
         done
         return 1
     }
@@ -253,6 +279,9 @@ gbos_amd_powertool() {
                     _pt_lock || return 0
                     _pt_next_seq
                     _pt_set_epp performance
+                    if [ "$_pt_perf_debounce" -gt 0 ] 2>/dev/null; then
+                        printf '%s\n' "$_pt_pid" > "$_pt_state/perf.pid" 2>/dev/null || true
+                    fi
                     _pt_unlock
                     # Debounce EC fan/TDP switch so transient 2s LAUNCH boosts do not slam the fan curve.
                     if [ "$_pt_perf_debounce" -gt 0 ] 2>/dev/null; then
@@ -260,8 +289,11 @@ gbos_amd_powertool() {
                     fi
                     _pt_lock || return 0
                     _pt_read_seq
-                    if [ "$_cur_seq" = "$_pt_my_seq" ] && [ "$(getprop vendor.powerhal.socslider 2>/dev/null)" = performance ]; then
-                        _pt_set_platform_profile performance
+                    if [ "$_cur_seq" = "$_pt_my_seq" ]; then
+                        rm -f "$_pt_state/perf.pid" 2>/dev/null
+                        if [ "$(getprop vendor.powerhal.socslider 2>/dev/null)" = performance ]; then
+                            _pt_set_platform_profile performance
+                        fi
                     fi
                     _pt_unlock
                     ;;
@@ -353,12 +385,12 @@ if [ "$1" = cpu ]; then
     exit 0
 fi
 
-sleep 4
+sleep 1
 
 # CPU governor/EPP: see gbos_cpu_power above. powertool's boot-time exec sets vendor.powertool.init=1 when it is done; wait for it
 # (at most 15 s more) so that this is applied after it, not overwritten by it.
 _w=0
-while [ "$(getprop vendor.powertool.init)" != 1 ] && [ $_w -lt 15 ]; do sleep 1; _w=$((_w + 1)); done
+while [ "$(getprop vendor.powertool.init)" != 1 ] && [ $_w -lt 60 ]; do sleep 0.25 2>/dev/null || sleep 1; _w=$((_w + 1)); done
 if [ "$(getprop ro.gbos.cpu_performance)" = 1 ]; then
     gbos_cpu_power performance
     gbos_amd_powertool set-platform-profile performance

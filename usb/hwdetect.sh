@@ -83,9 +83,29 @@ gbos_load_tps68470_children() {
 
 # Some SoundWire codec drivers are not autoloaded from their device modalias. Load them before coldplug
 # probes the HDA/SOF controller; otherwise the machine driver can parse its topology before codec DAIs exist.
+# Gate on Intel audio PCI or Cirrus/SoundWire ACPI devices so AMD-only laptops skip 15+ unused modules.
+gbos_has_sdw_or_intel_audio() {
+  [ "${GBOS_FORCE_SDW_PRELOAD:-0}" = 1 ] && return 0
+  _sdw_sys=${GBOS_SYSFS_ROOT:-/sys}
+  for _sdw_p in "$_sdw_sys"/bus/pci/devices/*; do
+    [ -r "$_sdw_p/vendor" ] && [ -r "$_sdw_p/class" ] || continue
+    [ "$(cat "$_sdw_p/vendor" 2>/dev/null)" = "0x8086" ] || continue
+    case "$(cat "$_sdw_p/class" 2>/dev/null)" in 0x0401*|0x0403*) return 0 ;; esac
+  done
+  for _sdw_a in "$_sdw_sys"/bus/acpi/devices/*; do
+    [ -e "$_sdw_a" ] || continue
+    case "${_sdw_a##*/}" in CSC3551*|CSC3556*|INTC10*|RT13*|RT71*|RT72*|SDW*) return 0 ;; esac
+  done
+  return 1
+}
+
 gbos_load_soundwire_codecs() {
   [ -z "$GBOS_SDW_REQ" ] || return 0
   GBOS_SDW_REQ=1
+  if ! gbos_has_sdw_or_intel_audio; then
+    log "hwdetect: skipping Intel/SoundWire codec preload (no Intel audio or Cirrus/SDW ACPI device)"
+    return 0
+  fi
   if modprobe -a -q serial-multi-instantiate snd-hda-scodec-cs35l41-spi snd-soc-rt1320-sdw snd-soc-rt721-sdca snd-soc-rt711-sdca snd-soc-rt1316-sdw snd-soc-rt715-sdca 2>/dev/null; then
     log "hwdetect: SoundWire codec modules requested ($1)"
   else
@@ -757,6 +777,8 @@ gbos_report_input() {
 
 gbos_hw_report() {
   [ -n "$L" ] || return 0
+  _dm=/tmp/.gbos-hwreport-dmesg.$$
+  dmesg > "$_dm" 2>/dev/null || : > "$_dm"
   {
     echo "== kernel"; uname -a
     echo "== cpu"; grep -m1 'model name' /proc/cpuinfo; for f in avx avx2 fma bmi2 sha_ni gfni avx_vnni avx512f; do grep -m1 -qw $f /proc/cpuinfo && echo "$f yes" || echo "$f NO"; done
@@ -792,7 +814,7 @@ gbos_hw_report() {
     gbos_report_thermal
     # DRM cards and the driver bound to each, then the driver's own dmesg (amdgpu: ip blocks, firmware, ring tests, "[drm] Display Core").
     echo "== gpu (drm card: driver)"; for c in /sys/class/drm/card[0-9]*; do case ${c##*/} in card*-*) continue;; esac; [ -e $c ] && echo "${c##*/}: $(readlink $c/device/driver 2>/dev/null | sed 's#.*/##') $(cat $c/device/vendor $c/device/device 2>/dev/null | tr '\n' ' ')"; done
-    echo "== gpu dmesg"; dmesg | grep -iE 'amdgpu|\[drm|drm:|i915|simpledrm|xe 0000|\*ERROR\*' | head -n 100
+    echo "== gpu dmesg"; grep -iE 'amdgpu|\[drm|drm:|i915|simpledrm|xe 0000|\*ERROR\*' "$_dm" | head -n 100
     echo "== sound"; cat /proc/asound/cards 2>&1
     # Codec id + PCI subsystem id are what an HDA speaker/mic quirk is keyed on; the dmesg lines say why a card is missing
     # (no machine driver, DSP firmware or topology not found, codec probe errors).
@@ -807,12 +829,12 @@ gbos_hw_report() {
     echo "== sound inputs"; grep '^N: Name' /proc/bus/input/devices 2>&1 | grep -iE 'sof|hda|pch|headphone|mic|hdmi'
     echo "== sound speaker nodes"
     for c in /proc/asound/card*/codec#*; do [ -f "$c" ] && { echo "--- $c"; awk '/^Node 0x(02|03|14|17|21) /{print; p=1; next} /^Node /{p=0} p' "$c" | head -n 80; }; done
-    echo "== sound dmesg"; dmesg | grep -iE 'sof|snd_|hdaudio|hda_|hdac|dmic|tplg|topology|skl_hda|dspcfg|audio|tas2[0-9]+|TAS2XXX' | head -n 80
+    echo "== sound dmesg"; grep -iE 'sof|snd_|hdaudio|hda_|hdac|dmic|tplg|topology|skl_hda|dspcfg|audio|tas2[0-9]+|TAS2XXX' "$_dm" | head -n 80
     echo "== soundwire"; for d in /sys/bus/soundwire/devices/*; do [ -e $d ] && echo "${d##*/} modalias=$(cat $d/modalias 2>/dev/null) driver=$(readlink $d/driver 2>/dev/null | sed 's#.*/##') status=$(cat $d/status 2>/dev/null)"; done
     echo "soundwire_intel sdw_link_skip_mask=$(cat /sys/module/soundwire_intel/parameters/sdw_link_skip_mask 2>/dev/null || echo '(no parameter)')"
-    echo "== soundwire dmesg"; dmesg | grep -iE 'sdw|soundwire|rt1320|rt721|sdca|asoc|tplg' | grep -v find_sdca_function | tail -n 60
+    echo "== soundwire dmesg"; grep -iE 'sdw|soundwire|rt1320|rt721|sdca|asoc|tplg' "$_dm" | grep -v find_sdca_function | tail -n 60
     echo "== rfkill"; for r in /sys/class/rfkill/*; do [ -e $r ] && echo "$(cat $r/name) $(cat $r/type) soft=$(cat $r/soft) hard=$(cat $r/hard)"; done
-    echo "== missing firmware"; dmesg | grep -iE 'firmware.*(failed|not found|-2\))|Direct firmware load.*failed|failed to load.*(ucode|\.bin|\.sfi)' | sort -u
+    echo "== missing firmware"; grep -iE 'firmware.*(failed|not found|-2\))|Direct firmware load.*failed|failed to load.*(ucode|\.bin|\.sfi)' "$_dm" | sort -u
     echo "== MODOPTS"; echo "${MODOPTS:-(none)}"
     echo "== display (drm connectors: status, enabled, first modes)"
     for c in /sys/class/drm/card*-*; do
@@ -822,10 +844,11 @@ gbos_hw_report() {
       [ -d /sys/module/$m/parameters ] && { echo "== $m parameters"; for p in /sys/module/$m/parameters/*; do echo "${p##*/}=$(cat $p 2>/dev/null)"; done; }
     done
     echo "== driver messages (wifi, graphics, camera, sensors, audio, bluetooth; first 250)"
-    dmesg | grep -iE 'iwlwifi|iwlmvm|iwlmld|ath11k|ath12k|qrtr|mhi|usbnet|cdc_ether|cdc_ncm|rndis|qmi_wwan|\bxe [0-9a-f:.]+|\[drm|ipu[0-9]|intel-ipu|ivsc|camera|hid[_-]sensor|intel_ish|ishtp|iio|sof-audio|snd_sof|sof-firmware|soundwire|cs42l43|Bluetooth: hci|btintel|No config found|unsupported' | head -250
+    grep -iE 'iwlwifi|iwlmvm|iwlmld|ath11k|ath12k|qrtr|mhi|usbnet|cdc_ether|cdc_ncm|rndis|qmi_wwan|\bxe [0-9a-f:.]+|\[drm|ipu[0-9]|intel-ipu|ivsc|camera|hid[_-]sensor|intel_ish|ishtp|iio|sof-audio|snd_sof|sof-firmware|soundwire|cs42l43|Bluetooth: hci|btintel|No config found|unsupported' "$_dm" | head -250
     gbos_report_input
     echo "== lsmod"; lsmod
   } > $L/hwdetect.txt 2>&1
+  rm -f "$_dm"
   log "hwdetect: report written (hwdetect.txt)"
 }
 
@@ -875,9 +898,12 @@ gbos_hda_pins() {
 gbos_hwdetect() {
   [ -f $G/gbos.cfg ] && [ "$HWDETECT" = 0 ] && { log "hwdetect: disabled (HWDETECT=0)"; return 0; }
   [ -d $G/firmware ] && echo -n $G/firmware > $GBOS_FWPATH
-  if gbos_modules_mount && gbos_modopts; then
+  if [ "${GBOS_HWDETECT_COLDPLUG_DONE:-0}" = 1 ] && [ "${GBOS_HWDETECT_FORCE:-0}" != 1 ]; then
+    log "hwdetect: coldplug already completed in stage0, skipping duplicate pass"
+  elif gbos_modules_mount && gbos_modopts; then
     gbos_load_soundwire_codecs "before coldplug"
     if gbos_coldplug; then gbos_preload_usb_net; gbos_wait_devices ${1:-15}; gbos_modcache_save; fi
+    GBOS_HWDETECT_COLDPLUG_DONE=1
   fi
   # The brightness keys/backlight need acpi_video when the panel has no native backlight.
   [ -d /sys/class/backlight ] && [ -z "$(ls /sys/class/backlight 2>/dev/null)" ] && modprobe -q video 2>/dev/null

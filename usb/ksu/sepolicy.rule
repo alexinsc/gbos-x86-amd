@@ -393,3 +393,71 @@ dontaudit untrusted_app_all domain lnk_file { read }
 dontaudit gmscore_app domain dir { getattr search }
 dontaudit gmscore_app domain file { getattr open read }
 dontaudit gmscore_app domain lnk_file { read }
+
+# 13. Boot-23 post-apply AVC cleanup (verified against build 17068098 CIL)
+allow snapshot_collector vfat file { execute_no_trans }
+allow shell zygote_zygote_next_boot_config_prop property_service { set }
+allow shell setupwizard_mode_prop property_service { set }
+allow shell adb_data_file dir { add_name create getattr open read remove_name search setattr write }
+allow shell adb_data_file file { create getattr open read setattr unlink write }
+allow shell system_data_file dir { add_name getattr open read remove_name search setattr write }
+allow shell system_data_file file { create getattr open read setattr unlink write }
+allow shell kernel system { syslog_read }
+allow mediacodec rootfs file { getattr open read }
+allow hal_audio_default rootfs file { getattr open read }
+allow servicemanager hal_audio_default binder { call }
+dontaudit domain vendor_default_prop file { getattr map open read }
+dontaudit shell app_data_file dir { getattr remove_name search }
+dontaudit shell app_data_file file { open unlink }
+dontaudit shell privapp_data_file dir { search }
+dontaudit shell system_userdir_file dir { open read search }
+dontaudit prefetch privapp_data_file dir { search }
+dontaudit prefetch privapp_data_file file { open read }
+dontaudit prefetch app_data_file dir { search }
+dontaudit prefetch app_data_file file { open read }
+dontaudit prefetch system_data_file dir { search }
+dontaudit prefetch system_data_file file { open read }
+dontaudit prefetch pcc_data_file dir { search }
+dontaudit prefetch pcc_data_file file { open read }
+dontaudit prefetch apex_tethering_data_file dir { search }
+dontaudit prefetch surfaceflinger_data_file dir { search }
+dontaudit prefetch update_engine_log_data_file dir { search }
+dontaudit prefetch appcompat_data_file dir { search }
+dontaudit prefetch dmesgd_data_file dir { search }
+dontaudit prefetch dropbox_data_file dir { search }
+dontaudit prefetch fingerprint_vendor_data_file dir { search }
+dontaudit prefetch apex_wifi_data_file dir { search }
+dontaudit prefetch shared_relro_file dir { search }
+dontaudit prefetch wallpaper_file dir { search }
+dontaudit prefetch keychain_data_file dir { search }
+dontaudit prefetch storaged_data_file dir { search }
+dontaudit serviceability system_app_data_file dir { getattr search }
+dontaudit serviceability system_app_data_file file { open }
+dontaudit serviceability system_data_file dir { search }
+dontaudit desktop_sar_app system_app_data_file dir { getattr search }
+dontaudit desktop_sar_app system_app_data_file file { open }
+dontaudit desktop_sar_app system_data_file dir { search }
+dontaudit kcmdlinectrl rootfs file { getattr open read }
+dontaudit kcmdlinectrl block_device blk_file { getattr open read write }
+dontaudit misctrl rootfs file { getattr open read }
+dontaudit misctrl block_device blk_file { getattr open read write }
+dontaudit lpmodify loop_device blk_file { getattr lock open read write }
+dontaudit hal_bootctl_default loop_device blk_file { ioctl open read write }
+dontaudit hal_wifi_default persist_vendor_debug_wifi_prop file { getattr map open read }
+dontaudit platform_app bluetooth_finder_prop file { getattr map open read }
+dontaudit priv_app_all_virtualizationmanager hypervisor_virtualizationmanager_prop file { getattr map open read }
+dontaudit hal_gatekeeper_default shell_test_data_file dir { search }
+dontaudit hal_gatekeeper_default shell_data_file dir { search }
+dontaudit priv_app shell_test_data_file dir { search }
+dontaudit priv_app cgroup dir { search }
+dontaudit priv_app cgroup file { open read }
+dontaudit bluetooth tmpfs file { getattr open read }
+dontaudit untrusted_app rootfs file { getattr open read }
+dontaudit untrusted_app proc_vmstat file { getattr open read }
+dontaudit untrusted_app proc_zoneinfo file { getattr open read }
+dontaudit untrusted_app_34 rootfs file { getattr open read }
+dontaudit vmlauncher_app sysfs dir { getattr open read search }
+dontaudit vmlauncher_app sysfs file { getattr open read }
+dontaudit kernel init dir { open read search }
+dontaudit kernel rootfs dir { add_name }
+dontaudit kernel rootfs file { create write }
