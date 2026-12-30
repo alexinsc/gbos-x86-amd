@@ -655,6 +655,152 @@ selcheck "capture-only AMD ACP DMIC card alone is skipped (waits for HDA re-prob
 mkcards $W/a8 "Generic|HD-Audio Generic|Realtek_ALC294" "acp|acp|-"
 selcheck "AMD HDA ALC294 alongside ACP DMIC picks ALC294" Generic $W/a8
 
+# ---- 8. speaker DSP profiles (usb/audio/dsp/*.ini, tools/gen_speaker_dsp.py, SPEAKER_PROFILE in gen_config.sh) -------------
+DSPDIR=$ROOT/usb/audio/dsp
+for _p in balanced bass vocal movie music; do
+  for _pre in laptop latitude_7320; do
+    f=$DSPDIR/${_pre}_${_p}.ini
+    if [ -f "$f" ] && python3 - "$f" > "$W/dsp.out" 2>&1 <<'EOF'
+import sys
+parts, part = {}, None
+for raw in open(sys.argv[1]):
+    line = raw.split(';')[0].strip()
+    if not line: continue
+    if line.startswith('['):
+        part = parts.setdefault(line[1:-1], {})
+    else:
+        k, v = line.split('=', 1); part[k] = v
+assert set(parts) == {'src', 'eq', 'comp', 'snk'}, parts.keys()
+assert parts['src']['label'] == 'source' and parts['src']['device'] == 'speaker'
+assert parts['snk']['label'] == 'sink' and parts['snk']['device'] == 'speaker'
+assert parts['eq']['label'] == 'eq2' and parts['comp']['label'] == 'drc'
+w = lambda s, k: parts[s][k]
+assert w('src', 'output_0') == w('eq', 'input_0') and w('src', 'output_1') == w('eq', 'input_1')
+assert w('eq', 'output_2') == w('comp', 'input_0') and w('eq', 'output_3') == w('comp', 'input_1')
+assert w('comp', 'output_2') == w('snk', 'input_0') and w('comp', 'output_3') == w('snk', 'input_1')
+vals = lambda s: [float(parts[s]['input_%d' % i]) for i in range(4, 1 + max(int(k[6:]) for k in parts[s] if k.startswith('input_')))]
+eq = vals('eq'); drc = vals('comp')
+assert len(eq) > 0 and len(eq) <= 80 and len(eq) % 8 == 0, len(eq)
+assert all(eq[i] in (2, 4, 5, 6) for i in range(0, len(eq), 4))
+assert len(drc) == 25 and drc[0] in (0, 1) and drc[1] == 0, drc
+EOF
+    then ok "dsp.ini format: ${f##*/}"
+    else bad "dsp.ini format ${f##*/}: $(cat "$W/dsp.out" 2>/dev/null || echo missing)"; fi
+  done
+done
+# Verify laptop_* and latitude_7320_* match gen_speaker_dsp.py (compare in temp copy, no git mutation)
+mkdir -p "$W/dspgen/tools" "$W/dspgen/usb/audio/dsp"
+cp "$ROOT/tools/gen_speaker_dsp.py" "$W/dspgen/tools/"
+python3 "$W/dspgen/tools/gen_speaker_dsp.py" > /dev/null
+dsp_match=1
+for f in "$W/dspgen/usb/audio/dsp/"*.ini; do
+  cmp -s "$f" "$DSPDIR/${f##*/}" || { dsp_match=0; bad "dsp mismatch: ${f##*/}"; }
+done
+[ "$dsp_match" = 1 ] && ok "laptop_*.ini and latitude_7320_*.ini match tools/gen_speaker_dsp.py"
+# Verify CRAS biquad + DRC frequency/headroom math (ported from upstream speaker_dsp_levels.py)
+if python3 - "$DSPDIR" > "$W/dsp_levels.out" 2>&1 <<'EOF'
+import cmath, math, sys
+RATE = 48000
+HZ = (60, 100, 200, 400, 1000, 2000, 3000, 5000, 10000)
+def filter_db(kind, hz, q, gain, f):
+    w = 2 * math.pi * hz / RATE; c, s = math.cos(w), math.sin(w); A = 10 ** (gain / 40)
+    if kind == 2:
+        al = s / 2 * math.sqrt(2) if q == 0 else s / (2 * 10 ** (q / 20))
+        b, a = ((1 + c) / 2, -1 - c, (1 + c) / 2), (1 + al, -2 * c, 1 - al)
+    elif kind in (4, 5):
+        al = s / 2 * math.sqrt(2); r = 2 * math.sqrt(A) * al; t = 1 if kind == 4 else -1
+        b = (A * (A + 1 - t * (A - 1) * c + r), t * 2 * A * (A - 1 - t * (A + 1) * c), A * (A + 1 - t * (A - 1) * c - r))
+        a = (A + 1 + t * (A - 1) * c + r, -t * 2 * (A - 1 + t * (A + 1) * c), A + 1 + t * (A - 1) * c - r)
+    elif kind == 6:
+        al = s / (2 * q); b, a = (1 + al * A, -2 * c, 1 - al * A), (1 + al / A, -2 * c, 1 - al / A)
+    else: raise ValueError(kind)
+    z = cmath.exp(-2j * math.pi * f / RATE)
+    return 20 * math.log10(abs((b[0] + b[1] * z + b[2] * z * z) / (a[0] + a[1] * z + a[2] * z * z)))
+class Band:
+    def __init__(self, threshold, knee, ratio, post):
+        self.t, self.e, self.slope, self.post = 10 ** (threshold / 20), 10 ** ((threshold + knee) / 20), 1 / ratio, post
+        lo, hi = 0.1, 10000.0
+        for _ in range(40):
+            k = math.sqrt(lo * hi); x = self.e; y = self.knee(x, k), self.knee(x * 1.001, k)
+            if math.log(y[1] / y[0]) / math.log(1.001) < self.slope: hi = k
+            else: lo = k
+        self.k = k; self.full = self.curve(1.0)
+    def knee(self, x, k): return x if x < self.t else self.t + (1 - math.exp(-k * (x - self.t))) / k
+    def curve(self, x): return self.knee(x, self.k) if x < self.e else self.knee(self.e, self.k) * (x / self.e) ** self.slope
+    def db(self, level):
+        x = 10 ** (level / 20)
+        return 20 * math.log10(self.curve(x) / x) - 0.6 * 20 * math.log10(self.full) + self.post
+def levels(path):
+    parts, part = {}, None
+    for line in open(path):
+        line = line.split(';')[0].strip()
+        if line.startswith('['): part = parts[line[1:-1]] = {}
+        elif line: k, v = line.split('=', 1); part[k] = v
+    val = lambda p: [float(p['input_%d' % i]) for i in range(4, 1 + max(int(k[6:]) for k in p if k.startswith('input_')))]
+    eq = val(next(p for p in parts.values() if p['label'] == 'eq2'))
+    drc = val(next(p for p in parts.values() if p['label'] == 'drc'))
+    stages = [eq[i:i + 4] for i in range(0, len(eq), 8)]
+    bands = [(drc[1 + 8 * b], Band(drc[3 + 8 * b], drc[4 + 8 * b], drc[5 + 8 * b], drc[8 + 8 * b])) for b in range(3)]
+    def change(f, level):
+        e = sum(filter_db(*s, f) for s in stages); band = [b for start, b in bands if start <= f][-1]
+        return e + band.db(level + e)
+    out = {f: (change(f, -50), change(f, 0)) for f in HZ}
+    out['peak'] = sum(0.3 * 10 ** (change(f, 20 * math.log10(0.3)) / 20) for f in (210, 1100, 2900))
+    return out
+dspdir = sys.argv[1]
+for start in ('laptop', 'latitude_7320'):
+    m, u, b = (levels(f'{dspdir}/{start}_{p}.ini') for p in ('movie', 'music', 'balanced'))
+    assert all(m[f][0] >= 7 and m[f][1] <= -4 for f in (400, 1000, 2000, 3000, 5000)), m
+    assert u[200][0] > u[1000][0] + 5 and u[10000][0] > u[1000][0] + 2, u
+    assert max(m['peak'], u['peak']) <= max(1, b['peak']), (start, m['peak'], u['peak'], b['peak'])
+print('PYOK')
+EOF
+then ok "dsp levels: movie lifts quiet >=7dB & limits loud <=-4dB; music boosts bass/treble; peak safe"
+else bad "dsp levels: $(cat "$W/dsp_levels.out")"; fi
+# Verify gen_config.sh SPEAKER_PROFILE wiring on VivoBook M3402QA-style ALC294 + ACP3x DMIC card
+D=$(mk m3402)
+cat > $D/cards <<'EOF'
+ 0 [Generic        ]: HDA-Intel - HD-Audio Generic
+                      HD-Audio Generic at 0xfcec0000 irq 64
+ 1 [acp            ]: acp - acp
+                      ASUSTeK-Vivobook_ASUSLaptopM3402QA
+EOF
+cat > $D/pcm <<'EOF'
+00-00: ALC294 Analog : ALC294 Analog : playback 1 : capture 1
+00-02: ALC294 Alt Analog : ALC294 Alt Analog : capture 2
+01-00: DMIC capture dmic-hifi-0 : DMIC capture dmic-hifi-0 : capture 1
+EOF
+mkdir -p $D/card0 $D/card1; echo "Codec: Realtek ALC294" > "$D/card0/codec#0"
+cat > $D/input <<'EOF'
+N: Name="HD-Audio Generic Headphone"
+EOF
+# Default (unset): off -> no dsp.ini, stock ALC294 + ACP DMIC intact
+ASOUND=$D INPUTS=$D/input DMI_PRODUCT_NAME="Vivobook_ASUSLaptop M3402QA" sh "$GEN" "$TPL" "$DEFX" "$W/out-m3402-off" gbos-gen Generic "HD-Audio Generic" > "$W/msg-m3402-off" 2>&1
+[ ! -e "$W/out-m3402-off/gbos-gen/dsp.ini" ] && ok "dsp default (off): no dsp.ini written" || bad "dsp default wrote dsp.ini"
+chk "m3402 off: speaker on Generic,0" "$W/out-m3402-off/gbos-gen/audio_config.xml" "<PlaybackPCM>hw:Generic,0</PlaybackPCM>"
+chk "m3402 off: internal mic on acp,0" "$W/out-m3402-off/gbos-gen/audio_config.xml" "<CapturePCM>hw:acp,0</CapturePCM>"
+nochk "dsp default (off): silent in log" "$W/msg-m3402-off" "speaker-dsp:"
+# Opt-in movie on M3402QA: laptop_movie.ini copied, audio_config.xml byte-identical to off run
+SPEAKER_PROFILE=movie ASOUND=$D INPUTS=$D/input DMI_PRODUCT_NAME="Vivobook_ASUSLaptop M3402QA" sh "$GEN" "$TPL" "$DEFX" "$W/out-m3402-movie" gbos-gen Generic "HD-Audio Generic" > "$W/msg-m3402-movie" 2>&1
+cmp -s "$W/out-m3402-movie/gbos-gen/dsp.ini" "$DSPDIR/laptop_movie.ini" && ok "dsp movie on M3402QA: laptop_movie.ini" || bad "dsp movie mismatch"
+cmp -s "$W/out-m3402-movie/gbos-gen/audio_config.xml" "$W/out-m3402-off/gbos-gen/audio_config.xml" && ok "dsp movie: audio_config.xml (ALC294 + ACP3x) unchanged" || bad "dsp movie altered audio_config.xml"
+chk "dsp movie: logged" "$W/msg-m3402-movie" "speaker-dsp: movie (laptop_movie.ini)"
+# Surface Laptop 7: vocal uses dsp_vocal.ini; music falls back to laptop_music.ini
+SPEAKER_PROFILE=vocal ASOUND=$D INPUTS=$D/input DMI_PRODUCT_NAME="Surface Laptop, 7th Edition" sh "$GEN" "$TPL" "$DEFX" "$W/out-sl7-vocal" gbos-gen Generic "HD-Audio Generic" >/dev/null
+cmp -s "$W/out-sl7-vocal/gbos-gen/dsp.ini" "$DSPDIR/dsp_vocal.ini" && ok "dsp Surface Laptop 7 vocal: dsp_vocal.ini" || bad "dsp sl7 vocal"
+SPEAKER_PROFILE=music ASOUND=$D INPUTS=$D/input DMI_PRODUCT_NAME="Surface Laptop, 7th Edition" sh "$GEN" "$TPL" "$DEFX" "$W/out-sl7-music" gbos-gen Generic "HD-Audio Generic" >/dev/null
+cmp -s "$W/out-sl7-music/gbos-gen/dsp.ini" "$DSPDIR/laptop_music.ini" && ok "dsp Surface Laptop 7 music: fallback laptop_music.ini" || bad "dsp sl7 music"
+# Latitude 7320: movie uses latitude_7320_movie.ini
+SPEAKER_PROFILE=movie ASOUND=$D INPUTS=$D/input DMI_PRODUCT_NAME="Latitude 7320 Detachable" sh "$GEN" "$TPL" "$DEFX" "$W/out-lat-movie" gbos-gen Generic "HD-Audio Generic" >/dev/null
+cmp -s "$W/out-lat-movie/gbos-gen/dsp.ini" "$DSPDIR/latitude_7320_movie.ini" && ok "dsp Latitude 7320 movie: latitude_7320_movie.ini" || bad "dsp lat movie"
+# Unknown profile: nothing written, logged
+SPEAKER_PROFILE=loud ASOUND=$D INPUTS=$D/input DMI_PRODUCT_NAME="Vivobook_ASUSLaptop M3402QA" sh "$GEN" "$TPL" "$DEFX" "$W/out-m3402-bad" gbos-gen Generic "HD-Audio Generic" > "$W/msg-m3402-bad" 2>&1
+[ ! -e "$W/out-m3402-bad/gbos-gen/dsp.ini" ] && grep -q "unknown profile 'loud'" "$W/msg-m3402-bad" && ok "dsp unknown profile: ignored and logged" || bad "dsp unknown profile: $(cat "$W/msg-m3402-bad")"
+# flat removes any pre-existing dsp.ini
+mkdir -p "$W/out-m3402-flat/gbos-gen"; echo stale > "$W/out-m3402-flat/gbos-gen/dsp.ini"
+SPEAKER_PROFILE=flat ASOUND=$D INPUTS=$D/input DMI_PRODUCT_NAME="Vivobook_ASUSLaptop M3402QA" sh "$GEN" "$TPL" "$DEFX" "$W/out-m3402-flat" gbos-gen Generic "HD-Audio Generic" > "$W/msg-m3402-flat" 2>&1
+[ ! -e "$W/out-m3402-flat/gbos-gen/dsp.ini" ] && grep -q "speaker-dsp: flat" "$W/msg-m3402-flat" && ok "dsp flat: removes dsp.ini" || bad "dsp flat"
+
 echo "$n checks, $fail failed"
 [ $fail = 0 ] && echo AUDIO_CONFIG_TEST_PASS
 exit $fail

@@ -909,7 +909,8 @@ gbos_gpu_enable() {
         {
           cat "$_c2sp"
           for _sc in sched_setscheduler sched_getscheduler sched_setaffinity sched_getaffinity \
-                     sched_getparam sched_setparam setpriority getpriority sysinfo uname kcmp statx; do
+                     sched_getparam sched_setparam setpriority getpriority sysinfo uname kcmp statx \
+                     clock_nanosleep mkdirat; do
             grep -q "^${_sc}:" "$_c2sp" || printf '%s: 1\n' "$_sc"
           done
         } > "${GBOS_TMP:-/tmp}/c2-cros-codecs-seccomp_policy"
@@ -2344,6 +2345,11 @@ case "${MEDIA_VOL_STEPS:-}" in ''|*[!0-9]*|0) _gbos_vol_steps=;; *) _gbos_vol_st
   if [ "${CPUPERF:-0}" = 1 ]; then echo "ro.gbos.cpu_performance=1"; fi
   # Read by optimize.sh (gbos_touchpad_defaults): TOUCHPAD_DEFAULTS=0 keeps Google's touchpad defaults.
   [ "${TOUCHPAD_DEFAULTS:-1}" = 0 ] && echo "ro.gbos.touchpad_defaults=0"
+  # Read by optimize.sh (gbos_device_power): DEVICE_POWER_SAVING=1 lets PCIe links, PCI and built-in USB sleep while idle.
+  [ "${DEVICE_POWER_SAVING:-0}" = 1 ] && echo "ro.gbos.device_power_saving=1"
+  # Read by optimize.sh (gbos_appcast): HIDE_APPCAST=0 keeps App Cast entries; DISABLE_PHONEHUB=1 disables Phone Hub.
+  [ "${HIDE_APPCAST:-1}" = 0 ] && echo "ro.gbos.hide_appcast=0"
+  [ "${DISABLE_PHONEHUB:-0}" = 1 ] && echo "ro.gbos.disable_phonehub=1"
   if [ "$GPU_SW" = 1 ]; then
     echo "ro.surface_flinger.supports_background_blur=0"
     # Read by optimize.sh: animations and window blur are only switched off while the CPU composites (hardware GPUs keep Google's defaults).
@@ -2972,7 +2978,7 @@ if [ -f $G/audio/gbos-hda-pch/audio_config.xml ]; then
   if [ -n "$CID" ] && [ "$CID" != PCH ]; then
     AC=gbos-gen
     # gen_config.sh also remaps PCM numbers, the internal mic (SOF: the DMIC PCM) and the jack input devices to what this card has
-    if [ -f $G/audio/gen_config.sh ] && AMSG=$(sh $G/audio/gen_config.sh $G/audio/gbos-hda-pch $G/audio/audio_default.xml /tmp/gbos-audio $AC "$CID" "$CNAME" 2>&1); then
+    if [ -f $G/audio/gen_config.sh ] && AMSG=$(SPEAKER_PROFILE="${SPEAKER_PROFILE:-off}" sh $G/audio/gen_config.sh $G/audio/gbos-hda-pch $G/audio/audio_default.xml /tmp/gbos-audio $AC "$CID" "$CNAME" 2>&1); then
       log "hook: audio $AMSG"
       cat /tmp/gbos-audio/$AC/audio_config.xml > $L/audio_config.generated.xml 2>/dev/null
     else

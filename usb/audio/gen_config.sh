@@ -8,6 +8,10 @@
 #                   card's input devices: "<name> Headphone")
 #   env ASOUND (default /proc/asound), INPUTS (default /proc/bus/input/devices): where to read the card from; the test points
 #   them at fake trees.
+#   env SPEAKER_PROFILE (default off): off|flat|balanced|bass|vocal|movie|music. When off/empty, no dsp.ini is written (stock
+#   behaviour). flat removes any existing dsp.ini in OUT_ROOT/NAME. Other valid profiles copy dsp/<prefix>_<profile>.ini
+#   (matching DMI_PRODUCT_NAME when available, else laptop_<profile>.ini) to OUT_ROOT/NAME/dsp.ini; audio_config.xml,
+#   mixer_paths.xml, and volume_curves.xml are untouched.
 #
 # The template is written for LEGACY HDA (snd_hda_intel): PCM 0 analog playback+capture (headset mic and, on the Latitude 5300,
 # the internal mic too), HDMI on PCM 3/7/8, one combo jack input device "<name> Headphone Mic". A SOF-HDA card (skl_hda_dsp_generic,
@@ -123,5 +127,30 @@ sedi "$O/mixer_paths.xml" \
 VMSG=
 if [ -n "$CARDNO" ] && [ -f "${0%/*}/volmax.sh" ]; then VMSG=$(sh "${0%/*}/volmax.sh" "$ASOUND/card$CARDNO" "$O/mixer_paths.xml") || true; fi
 
+# --- optional speaker DSP (SPEAKER_PROFILE; default off keeps stock behaviour) -----------------------------------------
+SPMSG=
+_sp=${SPEAKER_PROFILE:-off}
+case "$_sp" in
+  off|'') ;;
+  flat) rm -f "$O/dsp.ini"; SPMSG="speaker-dsp: flat (no dsp.ini)" ;;
+  balanced|bass|vocal|movie|music)
+    _sp_prod=${DMI_PRODUCT_NAME:-$(cat /sys/class/dmi/id/product_name 2>/dev/null)}
+    case "$_sp_prod" in
+      "Latitude 7320 Detachable") _sp_pre=latitude_7320_ ;;
+      *"Surface Laptop"*"7th Edition"*) _sp_pre=dsp_ ;;
+      *) _sp_pre=laptop_ ;;
+    esac
+    [ -f "${0%/*}/dsp/$_sp_pre$_sp.ini" ] || _sp_pre=laptop_
+    if [ -f "${0%/*}/dsp/$_sp_pre$_sp.ini" ]; then
+      cp "${0%/*}/dsp/$_sp_pre$_sp.ini" "$O/dsp.ini" && chmod 0644 "$O/dsp.ini" \
+        && SPMSG="speaker-dsp: $_sp ($_sp_pre$_sp.ini)"
+    else
+      SPMSG="speaker-dsp: $_sp (${0%/*}/dsp/$_sp_pre$_sp.ini missing, nothing changed)"
+    fi
+    ;;
+  *) SPMSG="speaker-dsp: unknown profile '$_sp' (off, flat, balanced, bass, vocal, movie, music): nothing changed" ;;
+esac
+
 echo "pcm map: card=${CARDNO:-?} playback-default=${APB:--} speaker-playback=${SPK:-${APB:--}} headphone-playback=${APB:--} analog-capture=${ACP:--} dmic=${DMIC:--} internal-mic=${IMIC:+$IMIC_CID,}${IMIC:--} hdmi=${HDMI:--}; $JMSG"
 [ -z "$VMSG" ] || echo "$VMSG"
+[ -z "$SPMSG" ] || echo "$SPMSG"

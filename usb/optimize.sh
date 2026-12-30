@@ -4,6 +4,8 @@
 #   optimize.sh               gbos_optimize (gbos.rc), once after boot_completed
 #   optimize.sh cpu MODE      only gbos_cpu_power MODE (gbos.rc runs "cpu balanced" at boot_completed)
 #   optimize.sh touchpad      only gbos_touchpad_defaults (gbos.rc, when user 10's storage is unlocked)
+#   optimize.sh device-power  only gbos_device_power (PCIe ASPM, PCI and built-in USB runtime PM)
+#   optimize.sh appcast       only gbos_appcast (hide App Cast entries while keeping Phone Hub notification tap)
 
 # --- cpu power (tested by tools/test_power.sh) ---
 # hook.sh puts every CPU at governor/EPP "performance" while Android boots, and gbos.rc kept the first four CPUs there for the
@@ -69,6 +71,102 @@ gbos_touchpad_defaults() {
     echo "gbos-touchpad: defaults set:${_set:- none (already set)}" > "${KMSG:-/dev/kmsg}" 2>/dev/null
 }
 # --- end touchpad defaults ---
+# --- device power saving (tested by tools/test_device_power.sh) ---
+# DEVICE_POWER_SAVING=1 (ro.gbos.device_power_saving): what sits around the processor may sleep while nobody uses it. Until the next start.
+#   PCI Express links   the kernel's deepest policy. Each link still only does what both of its ends say they can.
+#   PCI devices         "auto": a device sleeps when its driver says that it is idle.
+#   built-in USB        the same, for what the firmware calls "fixed". What you plug in stays awake.
+# Left alone: ath11k and mt7921e Wi-Fi (including PCI 14c3:7961), which lose their connection then; graphics, USB controllers
+# and bridges, for which the kernel or the driver has chosen already; keyboards, mice, touchscreens (the first touch would be
+# lost), hubs/docks, disks, UVC webcams (including 13d3:5463), and MT7921 BT/Wi-Fi USB (13d3:3563, 14c3:7961).
+# One line in the kernel log. DEVSYS= and KMSG= are for tests.
+gbos_device_power() {
+    _ds=${DEVSYS:-/sys}; _np=0; _nu=0
+    _pol=$_ds/module/pcie_aspm/parameters/policy
+    # (a BIOS can forbid it: then the kernel refuses)
+    { echo powersupersave > "$_pol"; } 2>/dev/null
+    _link=$(sed 's/.*\[\(.*\)\].*/\1/' "$_pol" 2>/dev/null)
+    for _d in "$_ds"/bus/pci/devices/*; do
+        [ -e "$_d/driver" ] || continue
+        case "$(readlink "$_d/driver")" in */ath11k_pci|*/mt7921e) continue;; esac
+        _vid=$(cat "$_d/vendor" 2>/dev/null | tr 'A-F' 'a-f')
+        _did=$(cat "$_d/device" 2>/dev/null | tr 'A-F' 'a-f')
+        case "${_vid#0x}:${_did#0x}" in 14c3:7961) continue;; esac
+        case "$(cat "$_d/class" 2>/dev/null)" in 0x03*|0x06*|0x0c03*|'') continue;; esac
+        [ "$(cat "$_d/power/control" 2>/dev/null)" = on ] || continue
+        { echo auto > "$_d/power/control"; } 2>/dev/null && _np=$((_np + 1))
+    done
+    for _d in "$_ds"/bus/usb/devices/*; do
+        [ "$(cat "$_d/removable" 2>/dev/null)" = fixed ] || continue
+        [ "$(cat "$_d/power/control" 2>/dev/null)" = on ] || continue
+        _ext=0
+        _rd=$(readlink -f "$_d" 2>/dev/null || echo "$_d")
+        _p=${_rd%/*}
+        while [ -f "$_p/removable" ]; do
+            [ "$(cat "$_p/removable" 2>/dev/null)" = removable ] && { _ext=1; break; }
+            _np2=${_p%/*}; [ "$_np2" = "$_p" ] && break; _p=$_np2
+        done
+        [ "$_ext" = 0 ] || continue
+        _uv=$(cat "$_d/idVendor" 2>/dev/null | tr 'A-F' 'a-f')
+        _up=$(cat "$_d/idProduct" 2>/dev/null | tr 'A-F' 'a-f')
+        case "$_uv:$_up" in 13d3:5463|13d3:3563|14c3:7961) continue;; esac
+        # 03 input/HID, 08 storage, 09 hub/dock, 0e UVC video
+        case " $(cat "$_d/bDeviceClass" "$_d"/*:*/bInterfaceClass 2>/dev/null | tr '\n' ' ')" in *" 03 "*|*" 08 "*|*" 09 "*|*" 0e "*) continue;; esac
+        { echo auto > "$_d/power/control"; } 2>/dev/null && _nu=$((_nu + 1))
+    done
+    echo "gbos-device-power: PCI Express links: ${_link:-no switch}; may sleep now: $_np PCI and $_nu built-in USB devices" > "${KMSG:-/dev/kmsg}" 2>/dev/null
+}
+# --- end device power saving ---
+# --- App Cast and Phone Hub (tested by tools/test_appcast_hide.sh) ---
+# Both are in one app of Google's. App Cast shows a phone's apps on the laptop, but the phone asks for a certificate that only Google's laptops
+# have, so its three entries lead nowhere and are taken away (but for one, see below), unless HIDE_APPCAST=0. Phone Hub works, and stays, unless DISABLE_PHONEHUB=1: then
+# the whole app goes. Android remembers what is switched off, also when gbos.cfg says otherwise later. So a marker is left for each of the
+# two, and only what has a marker is switched on again. User 0 is the system's, user 10 the person's.
+PHONE_APP=com.google.ambient.streaming
+gbos_phone_app() {   # enable|disable-user: the whole app
+    _pa_failed=0
+    for _pa_user in 0 10; do pm "$1" --user $_pa_user $PHONE_APP 2>/dev/null || _pa_failed=1; done
+    return $_pa_failed
+}
+gbos_appcast_entries() {   # enable|disable: the entries of App Cast
+    _pa_failed=0
+    for _pa_entry in launcher.RemoteAppsLauncherActivity launcher.AppCastTrampolineActivity RemoteAppListActivity; do
+        _pa_do=$1
+        [ "$1" != disable ] || ! echo "${_pa_tap:-}" | grep -qx "$_pa_entry" || _pa_do=enable
+        pm $_pa_do --user 10 $PHONE_APP/.multidevicesync.appcast.receiver.$_pa_entry 2>/dev/null || _pa_failed=1
+    done
+    return $_pa_failed
+}
+# A tap on a phone's notification goes to App Cast too, and with nobody there to answer it the whole app crashed, Phone Hub with it (Surface Pro 7,
+# report a4e76ed7, 2026-12-29). So the entry that answers that stays, if it shows no icon. Which one it is, Android says (512: also those that are
+# switched off); the app comes from the Play Store and may change.
+gbos_appcast_tap() {   # prints that entry's name
+    _pa_ask="query-activities --components --query-flags 512 --user 10"
+    _pa_icons=$(cmd package $_pa_ask -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $PHONE_APP 2>/dev/null)
+    cmd package $_pa_ask -a $PHONE_APP.multidevicesync.appcast.ACTION_LAUNCH_APP_CAST -p $PHONE_APP 2>/dev/null | tr -d ' ' | grep "^$PHONE_APP/" | while read -r _pa_c; do
+        case "$_pa_icons" in *"$_pa_c"*) ;; *) echo "$_pa_c" | sed 's/.*multidevicesync[.]appcast[.]receiver[.]//' ;; esac
+    done
+}
+gbos_appcast() {
+    _pa_marks=${APPCAST_MARKS:-/data/local/tmp/gbos-appcast}
+    mkdir -p "$_pa_marks" 2>/dev/null || return 0
+    if [ "$(getprop ro.gbos.disable_phonehub)" = 1 ]; then
+        : > "$_pa_marks/phonehub-disabled"
+        am force-stop $PHONE_APP 2>/dev/null
+        gbos_phone_app disable-user
+        return 0
+    fi
+    [ ! -f "$_pa_marks/phonehub-disabled" ] || ! gbos_phone_app enable || rm -f "$_pa_marks/phonehub-disabled"
+    if [ "$(getprop ro.gbos.hide_appcast)" != 0 ]; then
+        : > "$_pa_marks/appcast-hidden"
+        _pa_tap=$(gbos_appcast_tap)
+        gbos_appcast_entries disable
+    elif [ -f "$_pa_marks/appcast-hidden" ] && gbos_appcast_entries enable; then
+        rm -f "$_pa_marks/appcast-hidden"
+    fi
+    return 0
+}
+# --- end App Cast and Phone Hub ---
 # --- AMD powertool handler (replaces Intel-only /vendor/bin/powertool via hook.sh) ---
 gbos_amd_powertool() {
     _pt_cpufreq="${CPUFREQ:-/sys/devices/system/cpu/cpufreq}"
@@ -384,6 +482,14 @@ if [ "$1" = cpu ]; then
     gbos_cpu_power "${2:-balanced}"
     exit 0
 fi
+if [ "$1" = device-power ]; then
+    gbos_device_power
+    exit 0
+fi
+if [ "$1" = appcast ]; then
+    gbos_appcast
+    exit 0
+fi
 
 sleep 1
 
@@ -397,6 +503,7 @@ if [ "$(getprop ro.gbos.cpu_performance)" = 1 ]; then
 else
     gbos_cpu_power guard
 fi
+[ "$(getprop ro.gbos.device_power_saving)" != 1 ] || gbos_device_power
 gbos_touchpad_defaults
 
 # ==============================================================================
@@ -543,5 +650,7 @@ if [ "$(getprop ro.gbos.perf_tuning)" = 1 ]; then
         done
     fi
 fi
+
+gbos_appcast
 
 sync
