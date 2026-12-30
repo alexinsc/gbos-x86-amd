@@ -429,7 +429,7 @@ command mkdir -p "$I/151/i915"; GPU_IRQ_LINK=0; . "$TMP/irq.sh"; unset GPU_IRQ_L
 grep -qx '\$GBOS_GPU_IRQ_LINK' "$HOOK" || { echo "irq link: not in the rc" >&2; exit 1; }
 grep -qx 'log.tag.touchpad-inhibitor=ERROR' "$HOOK" 2>/dev/null || grep -q 'echo "log.tag.touchpad-inhibitor=ERROR"' "$HOOK" || { echo "touchpad-inhibitor log level missing" >&2; exit 1; }
 
-for _d in /dev/input /dev/dri /dev/snd; do
+for _d in /dev/input /dev/dri /dev/snd /dev/bus; do
   sed -n '/^on early-init$/,/^on /p' "$HOOK" | grep -qx "    restorecon_recursive $_d" || { echo "early-init must relabel $_d" >&2; exit 1; }
 done
 
@@ -458,7 +458,7 @@ grep -qx 'bgscan_enabled=0' "$AW_TMP/wpa_supplicant.conf"
 ! grep -q '^bgscan=' "$AW_TMP/wpa_supplicant_overlay.conf"
 printf '%s\n' "$GBOS_ATH11K_PS_RC" | grep -q 'service gbos_ath11k_ps /system/bin/sh -c "/vendor/bin/iw dev wlan0 set power_save off'
 printf '%s\n' "$GBOS_ATH11K_PS_RC" | grep -qx 'on property:init.svc.wpa_supplicant_mainline=running'
-printf '%s\n' "$GBOS_ATH11K_PS_RC" | grep -qx '    exec_background - root root -- /system/bin/settings put global wifi_scan_always_enabled 0'
+printf '%s\n' "$GBOS_ATH11K_PS_RC" | grep -qx '    exec_background u:r:shell:s0 root root -- /system/bin/settings put global wifi_scan_always_enabled 0'
 ! printf '%s\n' "$GBOS_ATH11K_PS_RC" | grep -qx '    oneshot'
 WIFI_COUNTRY=US NEWROOT="$AW_ROOT" GBOS_PROC_MODULES="$TMP/aw_proc" GBOS_TMP="$AW_TMP" GBOS_SYS_PCI="$AW_PCI" gbos_ath11k_wifi_tuning
 printf '%s\n' "$GBOS_ATH11K_PS_RC" | grep -q 'service gbos_ath11k_ps /system/bin/sh -c "/vendor/bin/iw reg set US; /vendor/bin/iw dev wlan0 set power_save off'

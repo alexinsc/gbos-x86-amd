@@ -1875,12 +1875,13 @@ service gbos_camera_capture /system/bin/sh /postinstall/gbos/installer/bin/camer
 
 # DRM card0 is configured directly in stage0_init before Android init starts.
 on early-init
-    # /dev/input, /dev/dri and /dev/snd were made by stage0's mdev before Android, so they carry tmpfs instead of their policy
-    # labels (input_device, gpu_device, audio_device): boot-5 (2026-11-22) logged denials for touchpad-inhibitor, the composer,
-    # surfaceflinger and system_server on them, hidden only by permissive mode.
+    # /dev/input, /dev/dri, /dev/snd and /dev/bus were made by stage0's mdev before Android, so they carry tmpfs instead of their policy
+    # labels (input_device, gpu_device, audio_device, usb_device): boot-5 (2026-11-22) logged denials for touchpad-inhibitor, the composer,
+    # surfaceflinger and system_server on them, hidden only by permissive mode; boot-20 logged ueventd denials on /dev/bus/usb.
     restorecon_recursive /dev/input
     restorecon_recursive /dev/dri
     restorecon_recursive /dev/snd
+    restorecon_recursive /dev/bus
     setprop sys.gbos_dri_fixed 1
 $GBOS_ROTATION_OVERRIDE_PROP
 on property:sys.gbos_dri_fixed=1
@@ -2974,6 +2975,49 @@ if [ -f $G/audio/gbos-hda-pch/audio_config.xml ]; then
     && log "hook: audio config $AC (card id ${CID:-none}, name ${CNAME:-none}) active"
   fi
 fi
+# Stage0 has no hotplug mdev daemon. Unbinding GPU HDMI audio (snd_hda_intel above) or any USB disconnect
+# during stage0 leaves stale /dev/input/* nodes on tmpfs /dev. When a USB or Bluetooth HID device later
+# hotplugs into a freed evdev minor (e.g. event5/6/9), ueventd hits EEXIST on mknod() and updates metadata
+# in-place without firing IN_CREATE, so Android EventHub misses the device until disconnect (unlink) +
+# reconnect (fresh mknod). Rebuild /dev/input from /sys/class/input/*/dev before switch_root.
+gbos_rebuild_dev_input() {
+  _in_sys=${GBOS_SYSFS_ROOT:-/sys}/class/input
+  _in_dev=${GBOS_DEV_INPUT:-/dev/input}
+  [ -d "$_in_sys" ] || return 0
+  _in_has=0
+  for _in in "$_in_sys"/*; do
+    [ -r "$_in/dev" ] && { _in_has=1; break; }
+  done
+  [ "$_in_has" = 1 ] || return 0
+  mkdir -p "$_in_dev"
+  _in_rm=0
+  for _in_old in "$_in_dev"/*; do
+    [ -e "$_in_old" ] || [ -L "$_in_old" ] || continue
+    [ -d "$_in_old" ] && continue
+    rm -f "$_in_old" && _in_rm=$((_in_rm + 1))
+  done
+  _in_ok=1
+  _in_mk=0
+  for _in in "$_in_sys"/*; do
+    [ -r "$_in/dev" ] || continue
+    _in_name=${_in##*/}
+    _in_mm=$(cat "$_in/dev")
+    case "$_in_mm" in
+      *:*) _in_major=${_in_mm%:*}; _in_minor=${_in_mm#*:} ;;
+      *) _in_ok=0; continue ;;
+    esac
+    case "$_in_major" in ''|*[!0-9]*) _in_ok=0; continue ;; esac
+    case "$_in_minor" in ''|*[!0-9]*) _in_ok=0; continue ;; esac
+    if mknod -m 0660 "$_in_dev/$_in_name" c "$_in_major" "$_in_minor"; then
+      _in_mk=$((_in_mk + 1))
+    else
+      _in_ok=0
+    fi
+  done
+  [ "$_in_ok" = 1 ] || log "hook: failed to recreate some /dev/input nodes from sysfs"
+  log "hook: rebuilt /dev/input from sysfs (removed $_in_rm, created $_in_mk)"
+}
+gbos_rebuild_dev_input
 # apgetty (UART shell) has no UART configured here and crash-loops
 : > /tmp/empty.rc && mount --bind /tmp/empty.rc /new/system_ext/etc/init/apgetty.rc && log "hook: apgetty disabled"
 if mount --bind /tmp/empty.rc /new/vendor/etc/init/hal_desktop_charge_control_default.rc 2>/dev/null; then
