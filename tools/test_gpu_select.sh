@@ -217,4 +217,31 @@ sr() { # name GPU_SW GPU_VK expected-count
 sr "AMD + SwiftShader (CPU renders)" 1 swiftshader 1
 sr "AMD + RADV (GPU renders)" 1 radv 0
 sr "Intel" 0 "" 0
+# RADV_VULKAN_UI=0 vs promoted RADV_VULKAN_UI=1 default (gated strictly on GPU_VK=radv)
+vkui() { # name vk ui_flag want_hwui want_backend want_vk
+  n=$((n+1)); printf 'ro.hwui.use_vulkan=false\ndebug.renderengine.backend=skiaglthreaded\n' > "$T/vendor.build.prop"
+  ( GPU_SW=1; GPU_VK=$2; RADV_VULKAN_UI=$3; DENSITY=; DEVICE_MODEL=; . "$T/prop.sh" > "$T/out.prop" ) 2>/dev/null
+  if grep -qx "ro.hwui.use_vulkan=$4" "$T/out.prop" && \
+     grep -qx "debug.renderengine.backend=$5" "$T/out.prop" && \
+     grep -qx "debug.renderengine.vulkan=$6" "$T/out.prop" && \
+     grep -qx 'debug.renderengine.graphite=false' "$T/out.prop"; then
+    echo "ok   build.prop RADV_VULKAN_UI ($1): hwui=$4 backend=$5 vulkan=$6"
+  else
+    echo "FAIL build.prop RADV_VULKAN_UI ($1)"; cat "$T/out.prop"; fails=$((fails+1))
+  fi
+}
+vkui "RADV + RADV_VULKAN_UI=0" radv 0 false skiaglthreaded false
+vkui "RADV + RADV_VULKAN_UI=1" radv 1 true skiavkthreaded true
+vkui "SwiftShader + RADV_VULKAN_UI=1" swiftshader 1 false skiaglthreaded false
+vkui "hasvk + RADV_VULKAN_UI=1" hasvk 1 false skiaglthreaded false
+CFG="$HERE/../usb/gbos.cfg"
+n=$((n+1))
+if grep -qx 'RADV_VULKAN_UI=1' "$CFG" && grep -qx 'AMD_VAAPI=1' "$CFG" && grep -qx 'AMD_TILING=1' "$CFG" && \
+   grep -qx 'RADV_CPU_BALANCED=1' "$CFG" && grep -qx 'PERF_TUNING=1' "$CFG" && \
+   grep -qx 'HWC_PATCH=1' "$CFG" && grep -qx 'LOGIN_ON_MONITOR=1' "$CFG" && \
+   grep -qx 'HDR_DISPLAY=0' "$CFG" && grep -qx 'AMD_HW_OVERLAYS=0' "$CFG"; then
+  echo "ok   usb/gbos.cfg: promoted AMD/Wave 2 defaults verified"
+else
+  echo "FAIL usb/gbos.cfg: promoted defaults mismatch"; fails=$((fails+1))
+fi
 [ $fails = 0 ] && echo "GPU_SELECT_TEST_PASS ($n checks)" || { echo "$fails FAILED"; exit 1; }

@@ -17,12 +17,12 @@
 # What it does (each step is skipped when its result already exists, so re-running is cheap and resumable):
 #   1. Google's OS: downloads Google's public Googlebook recovery image (7.7 GB) and extracts only the six partitions
 #      gbOS86 needs (about 8 GB, streamed, so the 19 GB disk image inside is never written to disk).
-#   2. busybox (Debian busybox-static, ~1 MB) via docker.
+#   2. busybox (Debian busybox-static, ~1 MB) via docker/podman.
 #   3. Kernel modules (14 MB), firmware (70 MB), the SwiftShader software Vulkan driver (AMD GPUs; 6 MB) and, once released,
 #      the RADV AMD GPU Vulkan driver, built from this repo's sources, from the GitHub release.
 #   4. Assembles the flashable image with tools/make_gbos86_image.sh (the kernel, patched libraries and installer
 #      tools are already in this repository).
-# Needs: macOS or Linux, docker (running), python3, curl, tar, xz, ~35 GB free disk.
+# Needs: macOS or Linux, docker/podman (running), python3, curl, tar, xz, ~35 GB free disk.
 set -e
 cd "$(dirname "$0")"
 
@@ -194,18 +194,21 @@ OPEN_ALPHA_CFG="THERMAL_HAL=0"
 # and on a Latitude 7320 hwdetect.sh then loaded no driver at all (no i915: black screen, SurfaceFlinger "no suitable EGLConfig").
 REL=https://github.com/alexinsc/gbos-x86-amd/releases/download/amd-r1   # release amd-r1: upload build/dl/$MODS
 MODS=gbos86-modules-6.18.70-gbos-whl-r1.tar.xz;            MODS_SHA=6e8db69f4a386d888b4f358e3b1dd1faaa4d1d79ffa7a4d6d1ad5a2ec8a9df09
-REL_FW=https://github.com/linuxkid473/gbos-x86/releases/download/v35
-FW=gbos86-firmware-12dfe670-sof2026.09.2-r4.tar.xz;        FW_SHA=8ad4ce620194e6555fe747bff95eb75b74c3c8f198ff7e3d5280c02f37bb1463
+# linux-firmware 9a2a3333 (2026-12-28) and SOF 2026.09.2 from Stark869/project-dessert-x86 release firmware-r8
+# (same firmware/... layout; includes rtl_nic/rtl8168h-2.fw, MT7921/MT7925/MT7927 Wi-Fi/BT, and intel/sof-ace-tplg).
+REL_FW=https://github.com/Stark869/project-dessert-x86/releases/download/firmware-r8
+FW=dessert86-firmware-9a2a3333-sof2026.09.2-r8.tar.xz;    FW_SHA=3143401b43f9117e204b7da33c0eb71e5c9214f39623f3c32ff85a667778d71e
 # KernelSU's userspace (the kernel part is built into the kernel, see kernel/kernelsu/): the manager app and the daemon.
 # The kernel only accepts a manager APK with the official signing certificate, so the release APK is used, not a Play Store copy.
-REL_KSU=https://github.com/tiann/KernelSU/releases/download/v3.3.1
-KSU_APK=KernelSU_v3.3.1_32680-release.apk;                  KSU_APK_SHA=b4a059ace71de2fa65cc7f12b1c58d55fc23ab25e057ee4230ce779742abe450
-KSUD=ksud-x86_64-linux-android;                             KSUD_SHA=5324a1e8f2f3c74dc69624c4cd973fb9bc1d5da3614a2f2e694583f73bd13cbd
-# The gbOS86 Updater app (updater-app/): over-the-air system updates (docs/system-update.md). The APK is built by updater-app/build.sh and
-# signed with the project's app key (never committed); release updater-r1 holds the signed build, so images built here get it too.
-# A build you made yourself (usb/gbos86-updater.apk present) is left alone.
+REL_KSU=https://github.com/tiann/KernelSU/releases/download/v3.3.2
+KSU_APK=KernelSU_v3.3.2_32767-release.apk;                  KSU_APK_SHA=6ec8cf9be90b88328e9298702b43be42c1d12f8843c34dddf8de6bee38115790
+KSUD=ksud-x86_64-linux-android;                             KSUD_SHA=efe250dcf0bd2db4b49dcc376bfed343f1a0116d047a8ec621ee782f5a5651c1
+# The gbOS86 Updater app (updater-app/): over-the-air system updates (docs/system-update.md).
+# Disabled by default: upstream gbos86-updater-2.0.apk targets linuxkid473/gbos-x86 and would overwrite this fork's
+# 6.18.70 Zen 3 stack with upstream's 6.18.21 Intel build. Empty UPD_SHA prevents fetching it unless explicitly
+# overridden alongside GBOS_UPDATER=1. A build you made yourself (usb/gbos86-updater.apk present) is always left alone.
 REL_UPD=https://github.com/linuxkid473/gbos-x86/releases/download/updater-r1
-UPD=gbos86-updater-2.0.apk;                                 UPD_SHA=8c5b37d921031300b92648671ca81f43eddb7a67fb395fc2c37ffc7ec235ecd8
+UPD=gbos86-updater-2.0.apk;                                 UPD_SHA=
 # Open thermal HAL (thermal/, Open-Source Reimplementation Alpha option): a prebuilt binary from release thermal-r1, pinned by sha256, so the
 # option needs no NDK. GBOS_THERMAL_BUILD=1 builds it from source instead (thermal/fetch_ndk.sh + thermal/build.sh). A usb/gbos_thermal_hal
 # you built yourself is left alone.
@@ -239,7 +242,8 @@ have_mods() {
   }
 }
 have_swr() { [ -f usb/patched/vulkan.swiftshader.so ]; }
-have_upd() { [ -f usb/gbos86-updater.apk ]; }
+have_fw() { [ -f usb/firmware/rtl_nic/rtl8168h-2.fw ] && [ -f usb/firmware/ath11k/QCA6698AQ/hw2.1/amss.bin ]; }
+want_upd() { [ -n "$UPD_SHA" ] && [ "${GBOS_UPDATER:-0}" = 1 ] && [ ! -f usb/gbos86-updater.apk ]; }
 want_radv() { [ -n "$RADV_SHA" ] && [ "${GBOS_RADV:-1}" != 0 ] && [ ! -f usb/patched/vulkan.radv.so ]; }
 have_ksu() { [ -f usb/ksu/manager.apk ] && [ -f usb/ksu/ksud ]; }
 have_parts() {
@@ -275,19 +279,20 @@ fetch() { # url dest sha  (sha "parts-checked": no file checksum; only for recov
 
 for c in python3 curl tar xz; do command -v $c >/dev/null 2>&1 || die "missing '$c'"; done
 if [ ! -x kernel/out/busybox ]; then
-  command -v docker >/dev/null 2>&1 || die "missing 'docker' (needed to extract busybox)"
-  docker info >/dev/null 2>&1 || die "docker is installed but not running"
+  CONTAINER=${CONTAINER:-$(command -v docker || command -v podman || true)}
+  [ -n "$CONTAINER" ] || die "missing 'docker' or 'podman' (needed to extract busybox)"
+  "$CONTAINER" info >/dev/null 2>&1 || die "$CONTAINER is installed but not running"
 fi
 
 NEED=""
 have_parts || NEED="$NEED\n  - Google's recovery image: $GOOGLE (7.7 GB, from dl.google.com)"
-[ -x kernel/out/busybox ] || NEED="$NEED\n  - busybox-static from Debian via docker (about 1 MB)"
+[ -x kernel/out/busybox ] || NEED="$NEED\n  - busybox-static from Debian via docker/podman (about 1 MB)"
 have_mods || NEED="$NEED\n  - $MODS (14 MB, from this project's GitHub release)"
-[ -f usb/firmware/rtl_nic/rtl8168h-2.fw ] || NEED="$NEED\n  - $FW (70 MB, from this project's GitHub release)"
+have_fw || NEED="$NEED\n  - $FW (98 MB, from Stark869/project-dessert-x86 firmware-r8 release)"
 have_swr || NEED="$NEED\n  - $SWR (software GPU driver for AMD graphics, 6 MB, from this project's GitHub release)"
 want_radv && NEED="$NEED\n  - $RADV (AMD GPU Vulkan driver RADV, from this project's GitHub release; GBOS_RADV=0 to skip)"
 have_ksu || NEED="$NEED\n  - $KSU_APK + $KSUD (19 MB, from the KernelSU release on GitHub)"
-have_upd || NEED="$NEED\n  - $UPD (the gbOS86 Updater app for over-the-air updates, 0.3 MB, from this project's GitHub release)"
+want_upd && NEED="$NEED\n  - $UPD (the gbOS86 Updater app for over-the-air updates, 0.3 MB, from this project's GitHub release)"
 # Open-Source Reimplementation (Alpha): the thermal HAL binary comes from release thermal-r1 (or, with GBOS_THERMAL_BUILD=1, is built here
 # from thermal/ with the NDK and the Linux SDK's aidl, in docker).
 OPEN_NDK=${GBOS_ANDROID_DIR:-$HOME/Android}/ndk/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
@@ -360,7 +365,7 @@ if ! have_mods; then
   fi
   have_mods || die "the module tree in $MODS is not for this kernel (${KREL:-unknown}): usb/modules/lib/modules/ holds $(ls usb/modules/lib/modules 2>/dev/null | tr '\n' ' '). Build it with kernel/build_kernel.sh"
 else say "3/4 kernel modules: present"; fi
-if [ ! -f usb/firmware/rtl_nic/rtl8168h-2.fw ]; then
+if ! have_fw; then
   fetch "$REL_FW/$FW" "build/dl/$FW" "$FW_SHA"; tar -xJf "build/dl/$FW" -C usb
 else say "    firmware: present"; fi
 # Meteor Lake and newer (SOF ACE) load the HDA-generic topology from intel/sof-ace-tplg. Firmware r4 is older than the copy
@@ -387,11 +392,11 @@ if ! have_ksu; then
   fetch "$REL_KSU/$KSUD" "usb/ksu/ksud" "$KSUD_SHA"
   chmod 755 usb/ksu/ksud
 else say "    KernelSU manager + ksud: present"; fi
-if ! have_upd; then
+if want_upd; then
   # Over-the-air updates need the app; a failed download is a warning (the image still boots, updates then come from the stick).
   if ( fetch "$REL_UPD/$UPD" "usb/gbos86-updater.apk" "$UPD_SHA" ); then :
   else printf '\nWARNING: no Updater app in this image; over-the-air updates will not be offered (update with the stick instead).\n'; fi
-else say "    Updater app: present"; fi
+elif [ -f usb/gbos86-updater.apk ]; then say "    Updater app: present"; fi
 
 # Latitude 7320 cameras: check the payload only now, after step 3/4 put the module tree and firmware in usb/ (a fresh clone has
 # neither before; issue 65). The release firmware (r4) has no ipu6_fw.bin (the modules r7 have the IPU6 driver), so without

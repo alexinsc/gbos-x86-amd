@@ -209,6 +209,180 @@ gbos_nvme_tune() {
 }
 gbos_nvme_tune
 
+# --- wave2 hardening ---
+gbos_cad_off() {
+  _cad_f=${GBOS_CAD_PROC:-/proc/sys/kernel/ctrl-alt-del}
+  if [ "${CAD_REBOOT:-0}" = 1 ]; then
+    log "hook: ctrl-alt-del: keeping kernel reboot (CAD_REBOOT=1)"
+    return 0
+  fi
+  if [ ! -e "$_cad_f" ]; then
+    log "hook: ctrl-alt-del: $_cad_f missing"
+    return 0
+  fi
+  if echo 0 > "$_cad_f" 2>/dev/null; then
+    log "hook: ctrl-alt-del: disabled immediate reboot (CAD_REBOOT=0)"
+  else
+    log "hook: ctrl-alt-del: failed writing 0 to $_cad_f"
+  fi
+}
+gbos_cad_off
+
+gbos_max_map_count() {
+  _mm_f=${GBOS_MAX_MAP_PROC:-/proc/sys/vm/max_map_count}
+  _mm_want=1048576
+  if [ ! -e "$_mm_f" ]; then
+    log "hook: vm.max_map_count: $_mm_f missing"
+    return 0
+  fi
+  _mm_cur=$(cat "$_mm_f" 2>/dev/null)
+  case "$_mm_cur" in ''|*[!0-9]*) log "hook: vm.max_map_count: unreadable ($_mm_cur)"; return 0;; esac
+  if [ "$_mm_cur" -lt "$_mm_want" ]; then
+    if echo "$_mm_want" > "$_mm_f" 2>/dev/null; then
+      log "hook: vm.max_map_count: raised $_mm_cur -> $_mm_want"
+    else
+      log "hook: vm.max_map_count: failed raising $_mm_cur -> $_mm_want"
+    fi
+  else
+    log "hook: vm.max_map_count: kept $_mm_cur (>= $_mm_want)"
+  fi
+}
+gbos_max_map_count
+
+# HWC3 dock-reconnect / stale-layer cleanup patch (Stark869/project-dessert-x86).
+# Skips when hwc3-service.drm.hdr is already bound (HDR_DISPLAY=1 or AMD_HW_OVERLAYS=1).
+# Uses its own 4 MiB tmpfs so the bind-mounted path never turns "(deleted)" when /tmp is cleaned.
+gbos_hwc_cleanup() {
+  GBOS_HWC_RC=
+  _htgt=${1:-${NEWROOT:-/new}/vendor/bin/hw/android.hardware.composer.hwc3-service.drm}
+  _hp=$G/patched/hwc-cleanup.patch
+  _hd=${GBOS_HWC_TMP:-/tmp}/gbos_hwc
+  _ht=$_hd/service
+  _hmount=${GBOS_MOUNT:-mount}
+  _humount=${GBOS_UMOUNT:-umount}
+  if [ "${HWC_PATCH:-1}" = 0 ]; then
+    log "hook: hwc cleanup: disabled (HWC_PATCH=0)"
+    return 0
+  fi
+  if [ "${GBOS_HWC3_HDR_ACTIVE:-0}" != 0 ] || [ "${GBOS_AMD_OVERLAYS_ACTIVE:-0}" != 0 ]; then
+    log "hook: hwc cleanup: skipped (hwc3-service.drm.hdr already bound)"
+    return 0
+  fi
+  if [ ! -f "$_hp" ] || [ ! -f "$_htgt" ]; then
+    log "hook: hwc cleanup: skipped (missing $_hp or $_htgt)"
+    return 0
+  fi
+  _horig=$(awk '$1=="orig"{print $2; exit}' "$_hp")
+  _hnew=$(awk '$1=="new"{print $2; exit}' "$_hp")
+  if [ -z "$_horig" ] || [ -z "$_hnew" ]; then
+    log "hook: hwc cleanup: invalid patch header in $_hp"
+    return 1
+  fi
+  _hhave=$(sha256sum "$_htgt" 2>/dev/null | cut -d' ' -f1)
+  if [ "$_hhave" != "$_horig" ]; then
+    log "hook: hwc cleanup: NOT patched (original is ${_hhave:-missing}, patch expects $_horig)"
+    return 1
+  fi
+  mkdir -p "$_hd" || { log "hook: hwc cleanup: cannot create $_hd"; return 1; }
+  if ! "$_hmount" -t tmpfs -o size=4m,mode=0755 tmpfs "$_hd"; then
+    log "hook: hwc cleanup: tmpfs mount FAILED on $_hd"
+    return 1
+  fi
+  if ! cp "$_htgt" "$_ht" || ! chmod 0755 "$_ht"; then
+    "$_humount" "$_hd" 2>/dev/null || true
+    log "hook: hwc cleanup: copy to $_ht FAILED"
+    return 1
+  fi
+  _hok=1
+  while read -r _hk _ho _hb _hrest; do
+    [ "$_hk" = at ] || continue
+    case "$_ho" in ''|*[!0-9]*) _hok=0; break;; esac
+    [ -n "$_hb" ] || { _hok=0; break; }
+    printf "$_hb" | dd of="$_ht" bs=1 seek="$_ho" conv=notrunc 2>/dev/null || { _hok=0; break; }
+  done < "$_hp"
+  if [ "$_hok" != 1 ]; then
+    "$_humount" "$_hd" 2>/dev/null || true
+    log "hook: hwc cleanup: patch apply FAILED"
+    return 1
+  fi
+  _hgot=$(sha256sum "$_ht" 2>/dev/null | cut -d' ' -f1)
+  if [ "$_hgot" != "$_hnew" ]; then
+    "$_humount" "$_hd" 2>/dev/null || true
+    log "hook: hwc cleanup: patched sha256 mismatch (got ${_hgot:-missing}, expected $_hnew)"
+    return 1
+  fi
+  if ! "$_hmount" --bind "$_ht" "$_htgt"; then
+    "$_humount" "$_hd" 2>/dev/null || true
+    log "hook: hwc cleanup: bind mount FAILED on $_htgt"
+    return 1
+  fi
+  "$_humount" "$_hd" 2>/dev/null || true
+  GBOS_HWC_RC="    restorecon ${_htgt#${NEWROOT:-/new}}"
+  log "hook: hwc cleanup: patched $_htgt (sha256 $_hnew)"
+  return 0
+}
+
+# SystemUI PIN/login page fix on monitors without HDCP copy protection (Stark869/project-dessert-x86).
+gbos_login_on_monitor() {
+  GBOS_LOGIN_RC=
+  _ltgt=${1:-${NEWROOT:-/new}/system_ext/priv-app/SystemUITitan/SystemUITitan.apk}
+  _lp=$G/patched/sysui-login.patch
+  _lt=${GBOS_LOGIN_TMP:-/tmp}/gbos_sysui.apk
+  _lmount=${GBOS_MOUNT:-mount}
+  if [ "${LOGIN_ON_MONITOR:-1}" = 0 ]; then
+    log "hook: login on monitor: disabled (LOGIN_ON_MONITOR=0)"
+    return 0
+  fi
+  if [ ! -f "$_lp" ] || [ ! -f "$_ltgt" ]; then
+    log "hook: login on monitor: skipped (missing $_lp or $_ltgt)"
+    return 0
+  fi
+  _lorig=$(awk '$1=="orig"{print $2; exit}' "$_lp")
+  _lnew=$(awk '$1=="new"{print $2; exit}' "$_lp")
+  if [ -z "$_lorig" ] || [ -z "$_lnew" ]; then
+    log "hook: login on monitor: invalid patch header in $_lp"
+    return 1
+  fi
+  _lhave=$(sha256sum "$_ltgt" 2>/dev/null | cut -d' ' -f1)
+  if [ "$_lhave" != "$_lorig" ]; then
+    log "hook: login on monitor: NOT patched (original is ${_lhave:-missing}, patch expects $_lorig)"
+    return 1
+  fi
+  if ! mkdir -p "$(dirname "$_lt")" || ! cp "$_ltgt" "$_lt" || ! chmod 0644 "$_lt"; then
+    rm -f "$_lt"
+    log "hook: login on monitor: copy to $_lt FAILED"
+    return 1
+  fi
+  _lok=1
+  while read -r _lk _lo _lb _lrest; do
+    [ "$_lk" = at ] || continue
+    case "$_lo" in ''|*[!0-9]*) _lok=0; break;; esac
+    [ -n "$_lb" ] || { _lok=0; break; }
+    printf "$_lb" | dd of="$_lt" bs=1 seek="$_lo" conv=notrunc 2>/dev/null || { _lok=0; break; }
+  done < "$_lp"
+  if [ "$_lok" != 1 ]; then
+    rm -f "$_lt"
+    log "hook: login on monitor: patch apply FAILED"
+    return 1
+  fi
+  _lgot=$(sha256sum "$_lt" 2>/dev/null | cut -d' ' -f1)
+  if [ "$_lgot" != "$_lnew" ]; then
+    rm -f "$_lt"
+    log "hook: login on monitor: patched sha256 mismatch (got ${_lgot:-missing}, expected $_lnew)"
+    return 1
+  fi
+  touch -r "$_ltgt" "$_lt" 2>/dev/null || true
+  if ! "$_lmount" --bind "$_lt" "$_ltgt"; then
+    rm -f "$_lt"
+    log "hook: login on monitor: bind mount FAILED on $_ltgt"
+    return 1
+  fi
+  GBOS_LOGIN_RC="    restorecon ${_ltgt#${NEWROOT:-/new}}"
+  log "hook: login on monitor: patched $_ltgt (sha256 $_lnew)"
+  return 0
+}
+# --- end wave2 hardening ---
+
 # The HID-IIO sensor HAL runs as system and writes these attributes when activating or batching.
 # The stock ueventd rules cover an unprefixed sampling_frequency, but HID exposes the prefixed names.
 gbos_sensor_ueventd() {
@@ -1748,6 +1922,8 @@ gbos_usb_fp_quiesce() {
 }
   gbos_sepolicy_rc
   gbos_usb_fp_quiesce
+  gbos_hwc_cleanup "${NEWROOT:-/new}/vendor/bin/hw/android.hardware.composer.hwc3-service.drm"
+  gbos_login_on_monitor "${NEWROOT:-/new}/system_ext/priv-app/SystemUITitan/SystemUITitan.apk"
   FPRC=
   if [ "${FINGERPRINT:-1}" != 0 ]; then
     if [ -x "$G/gbos_fp" ]; then
@@ -1957,6 +2133,8 @@ on early-init
     restorecon_recursive /dev/dri
     restorecon_recursive /dev/snd
     restorecon_recursive /dev/bus
+$GBOS_HWC_RC
+$GBOS_LOGIN_RC
     setprop sys.gbos_dri_fixed 1
 $GBOS_ROTATION_OVERRIDE_PROP
 on property:sys.gbos_dri_fixed=1

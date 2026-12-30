@@ -1,0 +1,4 @@
+# The screen service goes on when no older picture is left to clean up. Made by tools/patch_hwc_cleanup.py, do not edit. at OFFSET BYTES (octal)
+orig 691171eadb61519abbe34c40796a03e8904f399ce66b5c944da04731679fb371
+new 507308da5130b29acd9d7e532de01e953f493b53211caa0716d3a70a753447f5
+at 159490 \377\203\364\000\000\000\351\124\377\377\377

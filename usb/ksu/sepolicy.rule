@@ -329,7 +329,7 @@ allow hal_desktop_charge_control_default sysfs file { getattr open read write }
 allow hal_desktop_charge_control_default hal_googlebattery_service service_manager { add find }
 allow hal_desktop_charge_control_default platform_app binder { call transfer }
 allow platform_app hal_desktop_charge_control_default binder { call transfer }
-dontaudit hal_desktop_charge_control_default shell_test_data_file dir { getattr search }
+dontaudit hal_desktop_charge_control_default shell_test_data_file dir { getattr read search }
 dontaudit hal_desktop_charge_control_default shell_data_file dir { getattr read search }
 dontaudit hal_desktop_charge_control_default hal_desktop_charge_control_default capability { dac_read_search }
 
@@ -407,9 +407,9 @@ allow mediacodec rootfs file { getattr open read }
 allow hal_audio_default rootfs file { getattr open read }
 allow servicemanager hal_audio_default binder { call }
 dontaudit domain vendor_default_prop file { getattr map open read }
-dontaudit shell app_data_file dir { getattr remove_name search }
-dontaudit shell app_data_file file { open unlink }
-dontaudit shell privapp_data_file dir { search }
+dontaudit shell app_data_file dir { add_name getattr remove_name search write }
+dontaudit shell app_data_file file { create open setattr unlink }
+dontaudit shell privapp_data_file dir { getattr search }
 dontaudit shell system_userdir_file dir { open read search }
 dontaudit prefetch privapp_data_file dir { search }
 dontaudit prefetch privapp_data_file file { open read }
@@ -462,3 +462,86 @@ dontaudit kernel init dir { open read search }
 dontaudit kernel rootfs dir { add_name }
 dontaudit kernel rootfs file { create write }
 dontaudit bluetooth privapp_data_file dir { getattr search }
+
+# 14. Boot-28 post-apply AVC cleanup (ksud sepolicy apply completes at 14.864s; 303/525 denials pre-date it)
+# Targeted allow rules for legitimate gbOS86 / AMD / AVF / built-in system needs
+allow hal_power_default hal_thermal_service service_manager { find }
+allow init system_lib_file file { mounton }
+allow init sysfs file { open write }
+allow init cgroup_app dir { rmdir }
+allow init_regdom vendor_toolbox_exec file { execute_no_trans }
+allow apexd tmpfs dir { open read }
+allow dnsmasq rootfs file { getattr open read }
+allow kernel sysfs_loop dir { search }
+allow kernel sysfs_loop file { getattr read }
+allow native_app_zygote init unix_stream_socket { connectto }
+allow native_app_zygote property_socket sock_file { write }
+allow native_app_zygote zygote_zygote_next_server_status_prop property_service { set }
+allow prefetch install_data_file dir { search }
+allow priv_app_all_virtualizationmanager gpu_device chr_file { read write }
+allow priv_app_all_virtmgr_crosvm sysfs file { getattr open read }
+allow snapshotservice snapshotservice_data_file file { getattr map open read }
+allow shell system_file file { entrypoint }
+allow vmlauncher_app priv_app_all_virtualizationmanager vsock_socket { shutdown }
+
+# Targeted dontaudit rules for benign boot-28 diagnostic/probe noise (preserving security boundaries)
+dontaudit system_server priv_app unix_stream_socket { getopt }
+# Note: system_server -> ksu process { setsched } (5 OomAdjuster hits) is omitted here because 'ksu' is injected at runtime by KernelSU and absent from stock build 17068098 CIL.
+dontaudit system_server kernel system { syslog_read }
+dontaudit system_server init binder { call }
+dontaudit system_server vfat file { write }
+dontaudit init role_service service_manager { find }
+dontaudit init system_file file { execute_no_trans }
+dontaudit servicemanager init binder { transfer }
+dontaudit vendor_init preloads_data_file dir { getattr }
+dontaudit vendor_init sysfs dir { add_name }
+dontaudit vendor_init sysfs file { create }
+dontaudit untrusted_app shell_test_data_file dir { search }
+dontaudit untrusted_app selinuxfs file { open read }
+dontaudit untrusted_app mnt_sdcard_file lnk_file { read }
+dontaudit untrusted_app_34 proc_net_tcp_udp file { getattr open read }
+dontaudit untrusted_app_34 proc_version file { getattr open read }
+dontaudit untrusted_app_34 proc_tty_drivers file { open read }
+dontaudit untrusted_app_34 proc_pid_max file { open read }
+dontaudit untrusted_app_34 proc file { getattr open read }
+dontaudit untrusted_app_34 qemu_hw_prop file { open read }
+dontaudit isolated_app app_data_file file { setattr }
+dontaudit priv_app init dir { search }
+dontaudit priv_app init file { getattr open read }
+dontaudit priv_app proc file { getattr open }
+dontaudit priv_app priv_app netlink_route_socket { bind }
+dontaudit platform_app default_android_service service_manager { find }
+dontaudit system_app default_android_service service_manager { find }
+dontaudit secure_element system_data_file file { open }
+dontaudit serviceability statsd_atoms_list_file dir { search }
+dontaudit serviceability statsd_atoms_list_file file { getattr open read }
+dontaudit crosvm_vu_fs fuse lnk_file { create }
+dontaudit shell privapp_data_file file { open }
+dontaudit shell proc_asound dir { open read search }
+dontaudit shell proc_input_devices file { getattr open read }
+dontaudit shell fs_bpf dir { search }
+dontaudit shell fs_bpf_netd_shared dir { open read search }
+dontaudit shell debugfs filesystem { mount }
+dontaudit shell debugfs_dri dir { open read search }
+dontaudit shell sysfs dir { mounton }
+dontaudit shell device dir { add_name write }
+dontaudit shell device file { create getattr open read setattr write }
+dontaudit shell shell capability { kill sys_ptrace }
+dontaudit shell priv_app_all_virtualizationmanager process { sigkill }
+dontaudit shell gatekeeper_service service_manager { find }
+dontaudit shell incident_service service_manager { find }
+dontaudit shell vold_service service_manager { find }
+dontaudit shell dnsresolver_service service_manager { find }
+dontaudit shell installd_service service_manager { find }
+dontaudit shell netd_service service_manager { find }
+dontaudit shell system_suspend_control_internal_service service_manager { find }
+dontaudit shell system_suspend_control_service service_manager { find }
+dontaudit shell apex_service service_manager { find }
+dontaudit shell default_android_service service_manager { find }
+dontaudit shell virtualization_maintenance_service service_manager { find }
+dontaudit shell virtualization_service service_manager { find }
+dontaudit shell hal_audio_default binder { call }
+dontaudit shell hal_bluetooth_default binder { call }
+dontaudit shell hal_bootctl_default binder { call }
+dontaudit shell hal_camera_default binder { call }
+dontaudit shell hal_fingerprint_default binder { call }

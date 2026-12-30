@@ -19,12 +19,12 @@
 | :--- | :--- |
 | **Kernel `6.18.70-gbos-whl #71`** | Upgraded to `android17-6.18-lts` (`9a2b741e39`), built with **Zen 3 ThinLTO** (`ZEN3=1`) and **KernelSU `v3.3.2`**. Includes `asus-wmi` S3 hotkey fixes and `drm/dp_mst` dock hub retry fixes. |
 | **Mesa `26.3.3` + `libdrm 2.4.134`** | Rebuilt both `vulkan.radv.so` (RADV Vulkan HAL) and `radeonsi_drv_video.so` (VA-API `1.22.0`, encode + decode + VideoProc) with `-march=znver3`, `LTO=0` (matching Mesa 26.3.3 upstream policy), deferred swapchain binding, YV12 import fix, `queueCount=2` per-queue `hw_ctx`, BT.2020/BT.709/BT.601 YCbCr fallback, and decode dimension sync. |
-| **AMD Display & Video** | GFX9 tiled gralloc backend (`AMD_TILING=1`, `NV12`/`P010` scanout + VCN flags), HWC3 HDR & dock-reconnect `CleanupPriorFrameResources` crash fix, and `c2-cros-codecs` seccomp allowlist additions (`clock_nanosleep`, `mkdirat`). |
+| **AMD Display & Video** | GFX9 tiled gralloc backend (`AMD_TILING=1`, `NV12`/`P010` scanout + VCN flags), HWC3 HDR & dock-reconnect `CleanupPriorFrameResources` crash fix (`HWC_PATCH=1` fallback via `hwc-cleanup.patch` when `hwc3-service.drm.hdr` is not bound), non-HDCP external monitor login fix (`LOGIN_ON_MONITOR=1` via `sysui-login.patch`), and `c2-cros-codecs` seccomp allowlist additions (`clock_nanosleep`, `mkdirat`). |
 | **Open Thermal HAL** | `thermal/` extended with `/sys/class/hwmon` support (`k10temp`, `amdgpu`, `mt7921_phy0`, `nvme`) so CPU/GPU/NVMe temperatures report natively in Android. |
 | **Open Charge-Control HAL** | New `charge-control/` implementing `IDesktopPowerChargeControl` AIDL (opt-in `CHARGE_CONTROL_HAL=1`) to toggle battery charging optimization (80% cap) from Android Settings on laptops exposing `charge_control_end_threshold`. |
 | **Audio & Peripherals** | ACP3x DMIC capture period fix (`2..8` periods, `1024..8192 B`), optional laptop speaker DSP profiles (`SPEAKER_PROFILE`), MediaTek MT7921 Wi-Fi/BT fixes (`disable_clc=1`), USB dock Ethernet preload (`r8152`, `r8153_ecm`, `ax88179`, `asix`), and `/dev/input` rebuild for first-connect USB/BT mouse & keyboard detection. |
-| **Stability & Power** | Stage0 `/tmp` + BusyBox `ash` redirect fix (prevents init panic), `/dev/zram0` node creation fix when coldplug is skipped, ASUS EC `platform_profile` sync with Android power modes, opt-in `DEVICE_POWER_SAVING=1` (excludes webcam, MT7921, and docks), Phone Hub App Cast notification-tap crash fix, and trimmed KernelSU `sepolicy.rule`. |
-| **Fedora / Podman Support** | `kernel/build_kernel.sh` and `tools/radv-android/build*.sh` auto-detect `docker` or `podman`, apply SELinux `:z` bind mounts, handle `localhost/` image names, and accept `JOBS=` to bound memory usage. |
+| **Stability & Power** | Stage0 `/tmp` + BusyBox `ash` redirect fix (prevents init panic), `/dev/zram0` node creation fix when coldplug is skipped, boot-time `vm.max_map_count=1048576` (raised if lower, never lowered) and `ctrl-alt-del=0` (`CAD_REBOOT=0`), `firmware-r8` (`linux-firmware 9a2a3333` + SOF `2026.09.2`), upstream OTA updater disabled by default (prevents overwriting this fork's `6.18.70` Zen 3 stack with upstream `6.18.21` Intel), ASUS EC `platform_profile` sync with Android power modes, opt-in `DEVICE_POWER_SAVING=1` (excludes webcam, MT7921, and docks), Phone Hub App Cast notification-tap crash fix, and trimmed KernelSU `sepolicy.rule`. |
+| **Fedora / Podman Support** | `build.sh`, `tools/fetch_busybox.sh`, `kernel/build_kernel.sh`, and `tools/radv-android/build*.sh` auto-detect `docker` or `podman`, apply SELinux `:z` bind mounts, handle `localhost/` image names, and accept `JOBS=` to bound memory usage. |
 
 ---
 
@@ -38,16 +38,17 @@
 - **Dock:** Dell Dock WD19S (Realtek RTL8153 USB Ethernet `0bda:8153`)
 
 ### Other AMD Laptops
-- **Zen 3 APUs** (Cezanne, Barcelo, Lucienne, Renoir — e.g. Ryzen 5 7530U IdeaPad Slim 5) can use the prebuilt `amd-r1` release binaries directly. `DEVICE_MODEL` is left unset by default so no laptop-specific identity is hardcoded.
-- **Older or non-Zen 3 x86_64 CPUs** should rebuild locally with `ZEN3=0` (`kernel/build_kernel.sh`) and `MARCH=` (`tools/radv-android/build.sh`).
+- **Zen 3 (Cezanne/Barcelo) and Zen 4+** APUs (e.g. Ryzen 5 7530U IdeaPad Slim 5) can use the prebuilt `amd-r1` release binaries directly. `DEVICE_MODEL` is left unset by default so no laptop-specific identity is hardcoded.
+- **Zen 2 APUs (Renoir Ryzen 4000, Lucienne 5300U/5500U/5700U)** and older/non-Zen 3 x86_64 CPUs should rebuild locally with `ZEN3=0` (`kernel/build_kernel.sh`) and `MARCH=` (`tools/radv-android/build.sh`). Note: `objdump -d` verified **0 Zen 3-only opcodes** in `vulkan.radv.so`, `radeonsi_drv_video.so`, and `amdgpu.ko`, though rebuilding with `ZEN3=0` and `MARCH=` guarantees full Zen 2 compatibility across the kernel and userspace stack.
 
 ### Status Matrix
 
 | Feature | Status | Notes |
 | :--- | :---: | :--- |
-| Boot, NVMe dual-boot, ZRAM swap | Working | Clean boot on `6.18.70-gbos-whl #71` + GRUB `#70` backup option |
-| GPU acceleration (RADV, Mesa `26.3.3`) | Working | `GPU_VULKAN=auto`; opt-in `AMD_TILING=1`, `RADV_VULKAN_UI=1`, `HDR_DISPLAY=1` |
-| Hardware video decode/encode (`radeonsi` VA-API) | Working | Opt-in `AMD_VAAPI=1` |
+| Boot, NVMe dual-boot, ZRAM swap | Working | Clean boot on `6.18.70-gbos-whl #71` + GRUB `#70` backup option; `vm.max_map_count=1048576`, `ctrl-alt-del=0` |
+| GPU acceleration (RADV, Mesa `26.3.3`) | Working | `GPU_VULKAN=auto`; default-on `AMD_TILING=1`, `RADV_VULKAN_UI=1`, `RADV_CPU_BALANCED=1`, `PERF_TUNING=1`; opt-in `HDR_DISPLAY=1`, `AMD_HW_OVERLAYS=1` |
+| Hardware video decode/encode (`radeonsi` VA-API) | Working | Default-on `AMD_VAAPI=1` (set `AMD_VAAPI=0` to disable) |
+| External monitor login & HWC3 cleanup | Working | Default-on `HWC_PATCH=1` (`hwc-cleanup.patch` fallback) and `LOGIN_ON_MONITOR=1` (`sysui-login.patch`) |
 | Wi-Fi & Bluetooth (MT7921) | Working | `MODOPTS="mt7921_common.disable_clc=1"` enabled by default |
 | Wired dock Ethernet (Dell WD19S / RTL8153) | Working | Preloaded via `hwdetect.sh` (`r8152`, `r8153_ecm`, `ax88179`, `asix`) |
 | Speakers & internal DMIC mic (ALC294 + ACP3x) | Working | Optional speaker EQ via `SPEAKER_PROFILE` |
@@ -89,7 +90,10 @@ Common modes:
    - `gbos86-modules-6.18.70-gbos-whl-r1.tar.xz` (`6.18.70-gbos-whl #71` modules)
    - `gbos86-radv-mesa-26.3.3-znver3.tar.xz` (Mesa `26.3.3` `vulkan.radv.so`, `znver3`)
    - `gbos_thermal_hal` (open thermal HAL with AMD `hwmon` support)
-3. Shared runtime dependencies (`busybox`, firmware, KernelSU `v3.3.1` userspace/APK, SwiftShader fallback, Updater APK).
+3. Shared runtime dependencies (`busybox` via `docker`/`podman`, `firmware-r8` from [`Stark869/project-dessert-x86`](https://github.com/Stark869/project-dessert-x86/releases/tag/firmware-r8), KernelSU `v3.3.2` userspace/APK, SwiftShader fallback).
+
+> [!NOTE]
+> The upstream `linuxkid473/gbos-x86` Updater APK (`gbos86-updater-2.0.apk`) is **disabled by default** (`UPD_SHA=` in `build.sh`) because it targets upstream releases and would overwrite this fork's `6.18.70` Zen 3 stack with upstream's `6.18.21` Intel build. Any locally supplied `usb/gbos86-updater.apk` is preserved. Override explicitly only with both `UPD_SHA=<sha256>` and `GBOS_UPDATER=1`.
 
 ### Flash to USB
 
@@ -108,24 +112,31 @@ Edit `gbos/gbos.cfg` on the boot partition (`GBOSSYS` or USB stick) to toggle fe
 | Option | Default | Description |
 | :--- | :---: | :--- |
 | `GPU_VULKAN` | `auto` | Uses `radv` on AMD GPUs when `vulkan.radv.so` is present; falls back to `swiftshader` |
-| `AMD_VAAPI` | `0` | Bind Mesa `radeonsi_drv_video.so` for VCN hardware decode/encode/VideoProc |
-| `AMD_TILING` | `0` | Enable AMD GFX9 `64K_S_X` tiled gralloc backend plugin |
+| `AMD_VAAPI` | `1` | Bind Mesa `radeonsi_drv_video.so` for VCN hardware decode/encode/VideoProc (gated on `radv`) |
+| `AMD_TILING` | `1` | Enable AMD GFX9 `64K_S_X` tiled gralloc backend plugin (gated on `radv`) |
 | `HDR_DISPLAY` | `0` | Opt-in 10-bit Wide Color / HDR10 OLED path with `hwc3-service.drm.hdr` |
-| `RADV_VULKAN_UI` | `0` | Native Vulkan HWUI + SkiaVK (uses `queueCount=2` in patched RADV) |
+| `RADV_VULKAN_UI` | `1` | Native Vulkan HWUI + SkiaVK (uses `queueCount=2` in patched RADV; gated on `radv`) |
 | `AMD_HW_OVERLAYS` | `0` | Enable AMD DCN hardware overlay planes |
-| `RADV_CPU_BALANCED` | `0` | Switch `amd-pstate-epp` from performance to balanced under RADV |
+| `RADV_CPU_BALANCED` | `1` | Switch `amd-pstate-epp` from performance to balanced under RADV (gated on `radv`) |
+| `PERF_TUNING` | `1` | Larger HWUI GPU caches, parallel `dex2oat`, disables `myasus` stub |
+| `HWC_PATCH` | `1` | Apply `hwc-cleanup.patch` to stock HWC3 service when `hwc3-service.drm.hdr` is not bound |
+| `LOGIN_ON_MONITOR` | `1` | Apply `sysui-login.patch` so the PIN/login screen renders on non-HDCP external monitors |
+| `CAD_REBOOT` | unset (`0`) | When `0`/unset, writes `0` to `/proc/sys/kernel/ctrl-alt-del` so Ctrl-Alt-Del does not hard-reboot |
 | `THERMAL_HAL` | `1` | Open thermal HAL (`k10temp`, `amdgpu`, `mt7921_phy0`, `nvme` hwmon) |
 | `CHARGE_CONTROL_HAL` | unset (`0`) | Open `IDesktopPowerChargeControl` AIDL HAL (80% charge limit toggle) |
 | `SPEAKER_PROFILE` | `off` | Laptop speaker EQ preset: `off`, `flat`, `balanced`, `bass`, `vocal`, `movie`, `music` |
 | `DEVICE_POWER_SAVING` | unset (`0`) | Opt-in runtime PM (hard-excludes UVC webcam, MT7921, and USB docks) |
 | `ZRAM` | unset | Compressed swap size (e.g. `1` = half RAM, `75%`) |
-| `PERF_TUNING` | unset (`0`) | Larger HWUI GPU caches, parallel `dex2oat`, disables `myasus` stub |
 | `NVME_TUNE` | unset (`0`) | Set NVMe scheduler to `none` and tune `read_ahead_kb` |
 | `ISA_HOT_PATCHES` | unset (`0`) | Bind patched `libhwui.so`, `libc.so`, and `linker64` for hot AVX-VNNI/GFNI traps |
 | `CAM_UVC_FAST` | unset (`0`) | Disable USB autosuspend on `uvcvideo` webcams for faster startup |
 | `WIFI_COUNTRY` | unset | Regulatory domain (e.g. `FR`, `US`) |
 | `DEVICE_MODEL` | unset | Empty = stock Googlebook name; `auto` = DMI vendor/product; or custom string |
 | `DEBUG_LOGS` | `0` | Enable full rotating `logcat.txt` and extended boot diagnostics |
+
+Boot hardening applied automatically by `usb/hook.sh`:
+- **`vm.max_map_count=1048576`** — raised if the kernel default is lower (never lowered), supporting high-map-count apps and games.
+- **`ctrl-alt-del=0`** — disables hard kernel reboot on Ctrl-Alt-Del unless `CAD_REBOOT=1` is set in `gbos.cfg`.
 
 ---
 
@@ -178,7 +189,7 @@ sh charge-control/build.sh
 
 - **Upstream project:** Forked from [`linuxkid473/gbos-x86`](https://github.com/linuxkid473/gbos-x86) with full commit history preserved.
   - Community site: https://gbos86.com · Discord: https://discord.gg/h9AD9fSnDT
-- **Additional credits:** Selected fixes ported from [`Stark869/project-dessert-x86`](https://github.com/Stark869/project-dessert-x86) (App Cast notification-tap fix, opt-in `DEVICE_POWER_SAVING`, speaker DSP profiles, HWC3 dock-reconnect fix, VA-API seccomp syscalls).
+- **Additional credits:** Selected fixes and assets ported from [`Stark869/project-dessert-x86`](https://github.com/Stark869/project-dessert-x86) (`firmware-r8`, `hwc-cleanup.patch`, `sysui-login.patch`, App Cast notification-tap fix, opt-in `DEVICE_POWER_SAVING`, speaker DSP profiles, HWC3 dock-reconnect fix, VA-API seccomp syscalls).
 - **Open-source components built from source:**
   - Linux kernel `6.18.70-gbos-whl` & KernelSU `v3.3.2` — **GPLv2** (sources fetched & patched via `kernel/`)
   - Mesa `26.3.3` & `libdrm 2.4.134` — **MIT** (patches & build scripts in `tools/radv-android/`)
