@@ -126,6 +126,13 @@ _ih_apply_patch() {
     _log "apex_patch: isa_hot sha256 mismatch for $_ap_tgt (got ${_ap_got:-missing}, expected $_ap_new)"
     return 1
   fi
+  if command -v chcon >/dev/null 2>&1; then
+    _ap_ctx=$(ls -Zd "$_ap_tgt" 2>/dev/null)
+    _ap_ctx=${_ap_ctx%% *}
+    case "$_ap_ctx" in
+      u:object_r:*) chcon "$_ap_ctx" "$_ap_out" 2>/dev/null || true ;;
+    esac
+  fi
   if "$_mount" -o bind "$_ap_out" "$_ap_tgt"; then
     _log "apex_patch: isa_hot patched $_ap_tgt (from ${_ap_patch##*/}, sha256 $_ap_new)"
     return 0

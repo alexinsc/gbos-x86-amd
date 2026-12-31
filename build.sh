@@ -221,8 +221,8 @@ SWR=gbos86-swr-r1.tar.xz;                                  SWR_SHA=7faaa84e34535
 # RADV, Mesa's AMD Vulkan driver as an Android Vulkan HAL (tools/radv-android/build.sh, packed by tools/package_radv.sh): with
 # usb/patched/vulkan.radv.so on the stick, hook.sh renders on the AMD GPU instead of SwiftShader (GPU_VULKAN=auto in gbos.cfg).
 # Empty RADV_SHA = not released yet, so nothing is fetched. GBOS_RADV=0 ./build.sh does not fetch it (AMD laptops then use SwiftShader).
-REL_RADV=https://github.com/alexinsc/gbos-x86-amd/releases/download/amd-r1
-RADV=gbos86-radv-mesa-26.3.3-znver3.tar.xz;                RADV_SHA=268d676be3726bd1d7fa2b88f40d1dc5f2d0f37fb6bfb58960a615d6942b8131
+REL_RADV=https://github.com/alexinsc/gbos-x86-amd/releases/download/amd-r2
+RADV=gbos86-radv-mesa-26.3.3-znver3-vk13.tar.xz;           RADV_SHA=01b2576cf4cb9d21245ab3128a5760a08ad7028262f4bbebf5f97aea34d198ee
 # The Google build comes from lapis/BUILD (one place to change when moving to a new build: see porting.md)
 . lapis/BUILD; GOOGLE=$URL
 PARTS="system_a vendor_a product_a system_ext_a system_dlkm_a vendor_dlkm_a"

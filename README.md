@@ -5,7 +5,7 @@
 ![Googlebook OS](https://img.shields.io/badge/Googlebook_OS-17068098-4285F4?logo=android&logoColor=white)
 ![Kernel](https://img.shields.io/badge/Kernel-6.18.70--gbos--whl_%2371-FCC624?logo=linux&logoColor=black)
 ![Mesa](https://img.shields.io/badge/Mesa-26.3.3-red)
-![Release](https://img.shields.io/badge/Release-amd--r1-2ea44f)
+![Release](https://img.shields.io/badge/Release-amd--r2-2ea44f)
 ![Upstream](https://img.shields.io/badge/Fork_of-linuxkid473%2Fgbos--x86-181717?logo=github)
 
 > [!IMPORTANT]
@@ -39,7 +39,7 @@
 - **Dock:** Dell Dock WD19S (Realtek RTL8153 USB Ethernet `0bda:8153`)
 
 ### Other AMD Laptops
-- **Zen 3 (Cezanne/Barcelo) and Zen 4+** APUs (e.g. Ryzen 5 7530U IdeaPad Slim 5) can use the prebuilt `amd-r1` release binaries directly. `DEVICE_MODEL` is left unset by default so no laptop-specific identity is hardcoded.
+- **Zen 3 (Cezanne/Barcelo) and Zen 4+** APUs (e.g. Ryzen 5 7530U IdeaPad Slim 5) can use the prebuilt `amd-r1` / `amd-r2` release binaries directly. `DEVICE_MODEL` is left unset by default so no laptop-specific identity is hardcoded.
 - **Zen 2 APUs (Renoir Ryzen 4000, Lucienne 5300U/5500U/5700U)** and older/non-Zen 3 x86_64 CPUs should rebuild locally with `ZEN3=0` (`kernel/build_kernel.sh`) and `MARCH=` (`tools/radv-android/build.sh`). Note: `objdump -d` verified **0 Zen 3-only opcodes** in `vulkan.radv.so`, `radeonsi_drv_video.so`, and `amdgpu.ko`, though rebuilding with `ZEN3=0` and `MARCH=` guarantees full Zen 2 compatibility across the kernel and userspace stack.
 
 ### Status Matrix
@@ -87,10 +87,10 @@ Common modes:
 
 `./build.sh` automatically downloads and SHA-256 verifies:
 1. Google's official `lapis` recovery partitions (`17068098`, streamed — the 19 GB disk image inside is never unpacked).
-2. This fork's [`amd-r1` release assets](https://github.com/alexinsc/gbos-x86-amd/releases/tag/amd-r1):
-   - `gbos86-modules-6.18.70-gbos-whl-r1.tar.xz` (`6.18.70-gbos-whl #71` modules)
-   - `gbos86-radv-mesa-26.3.3-znver3.tar.xz` (Mesa `26.3.3` `vulkan.radv.so`, `znver3`)
-   - `gbos_thermal_hal` (open thermal HAL with AMD `hwmon` support)
+2. This fork's [`amd-r1`](https://github.com/alexinsc/gbos-x86-amd/releases/tag/amd-r1) & [`amd-r2`](https://github.com/alexinsc/gbos-x86-amd/releases/tag/amd-r2) release assets:
+   - `gbos86-modules-6.18.70-gbos-whl-r1.tar.xz` (`6.18.70-gbos-whl #71` modules, `amd-r1`)
+   - `gbos86-radv-mesa-26.3.3-znver3-vk13.tar.xz` (Mesa `26.3.3` `vulkan.radv.so`, `znver3`, Vulkan `1.3+`, `amd-r2`)
+   - `gbos_thermal_hal` (open thermal HAL with AMD `hwmon` support, `amd-r1`)
 3. Shared runtime dependencies (`busybox` via `docker`/`podman`, `firmware-r8` from [`Stark869/project-dessert-x86`](https://github.com/Stark869/project-dessert-x86/releases/tag/firmware-r8), KernelSU `v3.3.2` userspace/APK, SwiftShader fallback).
 
 > [!NOTE]
@@ -175,7 +175,7 @@ sh charge-control/build.sh
 
 | Path | Contents |
 | :--- | :--- |
-| [build.sh](build.sh) | One-command builder (downloads Google `lapis` + `amd-r1` assets, builds USB/dual-boot images) |
+| [build.sh](build.sh) | One-command builder (downloads Google `lapis` + `amd-r1`/`amd-r2` assets, builds USB/dual-boot images) |
 | [kernel/](kernel/) | `6.18.70-gbos-whl` build script, Zen 3 config, `isa_emu`, ACP3x & stability patches, KernelSU |
 | [tools/radv-android/](tools/radv-android/) | Mesa `26.3.3` RADV & `radeonsi` VA-API Android build scripts + `patch_mesa.py` |
 | [tools/amdgpu-gralloc/](tools/amdgpu-gralloc/) | AMD GFX9 tiled minigbm backend plugin |
