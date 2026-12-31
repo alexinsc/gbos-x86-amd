@@ -203,12 +203,11 @@ FW=dessert86-firmware-9a2a3333-sof2026.09.2-r8.tar.xz;    FW_SHA=3143401b43f9117
 REL_KSU=https://github.com/tiann/KernelSU/releases/download/v3.3.2
 KSU_APK=KernelSU_v3.3.2_32767-release.apk;                  KSU_APK_SHA=6ec8cf9be90b88328e9298702b43be42c1d12f8843c34dddf8de6bee38115790
 KSUD=ksud-x86_64-linux-android;                             KSUD_SHA=efe250dcf0bd2db4b49dcc376bfed343f1a0116d047a8ec621ee782f5a5651c1
-# The gbOS86 Updater app (updater-app/): over-the-air system updates (docs/system-update.md).
-# Disabled by default: upstream gbos86-updater-2.0.apk targets linuxkid473/gbos-x86 and would overwrite this fork's
-# 6.18.70 Zen 3 stack with upstream's 6.18.21 Intel build. Empty UPD_SHA prevents fetching it unless explicitly
-# overridden alongside GBOS_UPDATER=1. A build you made yourself (usb/gbos86-updater.apk present) is always left alone.
-REL_UPD=https://github.com/linuxkid473/gbos-x86/releases/download/updater-r1
-UPD=gbos86-updater-2.0.apk;                                 UPD_SHA=
+# gbOS86 Control v2.5 (updater-app/): AMD Dashboard, Sound EQ, Icon Packs, 37-option gbos.cfg editor, and
+# self-hosted OTA updates targeting alexinsc/gbos-x86-amd (signed with this fork's key in usb/sysupdate.pub).
+# GBOS_UPDATER=0 ./build.sh skips fetching it. A build you made yourself (usb/gbos86-updater.apk present) is left alone.
+REL_UPD=https://github.com/alexinsc/gbos-x86-amd/releases/download/control-r1
+UPD=gbos86-control-2.5.apk;                                 UPD_SHA=bd353623005a947038ee50ea9c988252f7ce2b29ded447f03a3de1bf035ceccd
 # Open thermal HAL (thermal/, Open-Source Reimplementation Alpha option): a prebuilt binary from release thermal-r1, pinned by sha256, so the
 # option needs no NDK. GBOS_THERMAL_BUILD=1 builds it from source instead (thermal/fetch_ndk.sh + thermal/build.sh). A usb/gbos_thermal_hal
 # you built yourself is left alone.
@@ -243,7 +242,7 @@ have_mods() {
 }
 have_swr() { [ -f usb/patched/vulkan.swiftshader.so ]; }
 have_fw() { [ -f usb/firmware/rtl_nic/rtl8168h-2.fw ] && [ -f usb/firmware/ath11k/QCA6698AQ/hw2.1/amss.bin ]; }
-want_upd() { [ -n "$UPD_SHA" ] && [ "${GBOS_UPDATER:-0}" = 1 ] && [ ! -f usb/gbos86-updater.apk ]; }
+want_upd() { [ -n "$UPD_SHA" ] && [ "${GBOS_UPDATER:-1}" != 0 ] && [ ! -f usb/gbos86-updater.apk ]; }
 want_radv() { [ -n "$RADV_SHA" ] && [ "${GBOS_RADV:-1}" != 0 ] && [ ! -f usb/patched/vulkan.radv.so ]; }
 have_ksu() { [ -f usb/ksu/manager.apk ] && [ -f usb/ksu/ksud ]; }
 have_parts() {

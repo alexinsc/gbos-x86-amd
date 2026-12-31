@@ -88,14 +88,15 @@ Common modes:
 
 `./build.sh` automatically downloads and SHA-256 verifies:
 1. Google's official `lapis` recovery partitions (`17068098`, streamed — the 19 GB disk image inside is never unpacked).
-2. This fork's [`amd-r1`](https://github.com/alexinsc/gbos-x86-amd/releases/tag/amd-r1) & [`amd-r2`](https://github.com/alexinsc/gbos-x86-amd/releases/tag/amd-r2) release assets:
+2. This fork's [`amd-r1`](https://github.com/alexinsc/gbos-x86-amd/releases/tag/amd-r1), [`amd-r2`](https://github.com/alexinsc/gbos-x86-amd/releases/tag/amd-r2), and [`control-r1`](https://github.com/alexinsc/gbos-x86-amd/releases/tag/control-r1) release assets:
    - `gbos86-modules-6.18.70-gbos-whl-r1.tar.xz` (`6.18.70-gbos-whl #71` modules, `amd-r1`)
    - `gbos86-radv-mesa-26.3.3-znver3-vk13.tar.xz` (Mesa `26.3.3` `vulkan.radv.so`, `znver3`, Vulkan `1.3+`, `amd-r2`)
    - `gbos_thermal_hal` (open thermal HAL with AMD `hwmon` support, `amd-r1`)
+   - `gbos86-control-2.5.apk` (`gbOS86 Control v2.5` Material 3 app, Dashboard, Sound EQ, Icon Packs, 37-option `gbos.cfg` editor & signed `alexinsc/gbos-x86-amd` OTA updater, `control-r1`)
 3. Shared runtime dependencies (`busybox` via `docker`/`podman`, `firmware-r8` from [`Stark869/project-dessert-x86`](https://github.com/Stark869/project-dessert-x86/releases/tag/firmware-r8), KernelSU `v3.3.2` userspace/APK, SwiftShader fallback).
 
 > [!NOTE]
-> The upstream `linuxkid473/gbos-x86` Updater APK (`gbos86-updater-2.0.apk`) is **disabled by default** (`UPD_SHA=` in `build.sh`) because it targets upstream releases and would overwrite this fork's `6.18.70` Zen 3 stack with upstream's `6.18.21` Intel build. Any locally supplied `usb/gbos86-updater.apk` is preserved. Override explicitly only with both `UPD_SHA=<sha256>` and `GBOS_UPDATER=1`.
+> `build.sh` bundles this fork's own signed **`gbOS86 Control v2.5`** APK (`control-r1`) by default, pointing strictly at `alexinsc/gbos-x86-amd` and verifying OTA updates against this fork's key in `usb/sysupdate.pub` (no upstream Intel overwrite risk). Pass `GBOS_UPDATER=0 ./build.sh` to skip fetching it; any locally built `usb/gbos86-updater.apk` is preserved.
 
 ### Flash to USB
 
@@ -176,7 +177,7 @@ sh charge-control/build.sh
 
 | Path | Contents |
 | :--- | :--- |
-| [build.sh](build.sh) | One-command builder (downloads Google `lapis` + `amd-r1`/`amd-r2` assets, builds USB/dual-boot images) |
+| [build.sh](build.sh) | One-command builder (downloads Google `lapis` + `amd-r1`/`amd-r2`/`control-r1` assets, builds USB/dual-boot images) |
 | [kernel/](kernel/) | `6.18.70-gbos-whl` build script, Zen 3 config, `isa_emu`, ACP3x & stability patches, KernelSU |
 | [tools/radv-android/](tools/radv-android/) | Mesa `26.3.3` RADV & `radeonsi` VA-API Android build scripts + `patch_mesa.py` |
 | [tools/amdgpu-gralloc/](tools/amdgpu-gralloc/) | AMD GFX9 tiled minigbm backend plugin |
