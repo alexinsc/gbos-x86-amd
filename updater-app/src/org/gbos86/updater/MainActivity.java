@@ -19,13 +19,14 @@ import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.gbos86.updater.core.Feed;
 import org.gbos86.updater.core.Util;
+import org.gbos86.updater.ui.FloatingBar;
 import org.gbos86.updater.ui.M3;
 import org.gbos86.updater.ui.M3Theme;
+import org.gbos86.updater.ui.Pager;
 
 import java.io.BufferedReader;
 import java.io.InputStream;
@@ -34,11 +35,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
- * gbOS86 Updater (Material 3 Edition).
- * Not a trust anchor: it never installs anything itself. It finds updates (the signed feed on the project's GitHub
- * releases), downloads them, and asks the root service (sysupdate.sh request) to copy them into GBOSSYS's update.inbox.
- * The next boot's stage0 checks the signature and every file again before anything changes, and rolls back an update
- * that does not start. It also shows whether the installed system matches the published sources (the modification check).
+ * gbOS86 Toolbox (Material 3 Edition — Dashboard + Updates).
+ * Not a trust anchor: it never installs anything itself. It shows live laptop stats (AMD hwmon temps, CPU/RAM/ZRAM/disk,
+ * speaker EQ, Play Store icon packs), finds updates (the signed feed on the project's GitHub releases), downloads them,
+ * and asks the root service (sysupdate.sh request) to copy them into GBOSSYS's update.inbox.
  */
 public class MainActivity extends Activity {
     private static final int PICK_FOLDER = 1;
@@ -63,32 +63,34 @@ public class MainActivity extends Activity {
     private static volatile Updater.Info info;
     private static volatile Updater.Audit audit;
     private static volatile Updater.Decision decision;
-    private boolean visible;
+    private boolean visible, resumed;
     private boolean wasRunning;
+    private boolean systemColorsShown;
+
+    private static final int DASHBOARD = 0, UPDATES = 1;
+    private static final String PAGE = "page";
+    private Dashboard dash;
+    private Pager pager;
+    private FloatingBar pageBar;
+    private long statsAt;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        systemColorsShown = M3Theme.systemColors(this);
+        M3Theme.applyWindowTheme(this);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = M3.dp(this, 16);
-        root.setPadding(pad, pad, pad, pad * 2);
+        LinearLayout home = page(), root = page();
+        int first = saved != null ? saved.getInt(PAGE, DASHBOARD) : pageFor(getIntent());
 
-        // ---------------------------------------------------------------- Top App Header: banner, then title and Settings
+        View appBar = M3.topAppBar(this, "gbOS86 Toolbox", 0, null, null,
+                M3.iconButton(this, R.drawable.ic_settings, "Settings", v -> startActivity(new Intent(this, SettingsActivity.class))));
+
         boolean wide = M3.wide(this);
-        ImageView banner = M3.banner(this, R.drawable.gbos_header, wide ? 4.2f : 2.6f, 20);
-        root.addView(banner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(M3.dp(this, 4), M3.dp(this, 16), 0, M3.dp(this, 16));
-        header.addView(M3.headline(this, "System Update"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
-
-        Button settingsBtn = M3.tonalButton(this, "Settings", v -> startActivity(new Intent(this, SettingsActivity.class)));
-        header.addView(settingsBtn);
-        root.addView(header);
+        ImageView banner = M3.banner(this, R.drawable.gbos_header, wide ? 4.2f : 2.6f, 20, wide ? 220 : 180);
+        LinearLayout.LayoutParams bannerLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bannerLp.bottomMargin = M3.dp(this, 16);
+        root.addView(banner, bannerLp);
 
         // ---------------------------------------------------------------- Hero Card: Updates
         LinearLayout updateCard = M3.card(this, 20);
@@ -332,6 +334,9 @@ public class MainActivity extends Activity {
         cancelRow.addView(cancelButton);
         actionCard.addView(cancelRow);
 
+        dash = new Dashboard(this);
+        home.addView(dash.view);
+
         // ---------------------------------------------------------------- Layout: two columns on a laptop screen, one on a narrow window
         // Left: this laptop (installed system, integrity), local folder, bug report. Right: the gbOS86 update, the Googlebook OS
         // version, waiting files (the user's layout, 2026-11-26).
@@ -352,13 +357,9 @@ public class MainActivity extends Activity {
             }
         }
 
-        // Wrap root in responsive scaffold (max width 1200dp on a wide screen, 720dp otherwise) inside ScrollView
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(M3Theme.surface(this));
-        View scaffold = M3.responsiveScaffold(this, root, wide ? 1200 : 720);
-        scroll.addView(scaffold);
-        setContentView(scroll);
+        pager = new Pager(this, first, p -> pageBar.select(p));
+        pageBar = new FloatingBar(this, pager, new String[] {"Dashboard", "Updates"}, new int[] {R.drawable.ic_dashboard, R.drawable.ic_updates});
+        setContentView(M3.pagedScreen(this, appBar, pageBar, pager, wide ? 1440 : (M3.medium(this) ? 840 : 600), home, root));
 
         Notifier.channels(this);
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -366,6 +367,38 @@ public class MainActivity extends Activity {
         CheckJob.schedule(this, false);
         Notifier.cancelAvailable(this);
         refresh(false);
+        ui.postDelayed(dash::load, 300);
+    }
+
+    private LinearLayout page() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(0, M3.dp(this, 16), 0, M3.dp(this, 24));
+        return l;
+    }
+
+    /** Launcher icon opens Dashboard; notifications and Settings > Software update target MainActivity directly: Updates. */
+    private int pageFor(Intent i) {
+        return i != null && i.getComponent() != null && MainActivity.class.getName().equals(i.getComponent().getClassName()) ? UPDATES : DASHBOARD;
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        pager.go(pageFor(i));
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt(PAGE, pager.page());
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (dash != null) dash.close();
+        super.onDestroy();
     }
 
     private LinearLayout column(View... cards) {
@@ -395,7 +428,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (M3Theme.systemColors(this) != systemColorsShown) { recreate(); return; }
         visible = true;
+        if (resumed && dash != null) dash.resume();
+        resumed = true;
         tick();
     }
 
@@ -437,6 +473,12 @@ public class MainActivity extends Activity {
             actionCard.setVisibility(View.VISIBLE);
         }
 
+        pageBar.dot(UPDATES, waiting ? "restart to finish the update"
+                : (decision != null && decision.kind == Updater.Kind.AVAILABLE) ? "an update is ready" : null);
+        if (pager.page() == DASHBOARD && System.currentTimeMillis() - statsAt >= 2000) {
+            statsAt = System.currentTimeMillis();
+            dash.update();
+        }
         if (UpdateService.State.done && run != wasRunning) refresh(false);
         wasRunning = run;
         ui.postDelayed(this::tick, 500);
@@ -497,11 +539,13 @@ public class MainActivity extends Activity {
             } catch (Root.NoService e) {
                 ui.post(() -> {
                     laptopView.setText(e.getMessage());
+                    if (dash != null) dash.noSystemPartition("Only on gbOS86 installed on the laptop's disk.");
                     updateStatusTitle.setText("Service unavailable");
                 });
             } catch (Exception e) {
                 ui.post(() -> {
                     laptopView.setText("Failed: " + e.getMessage());
+                    if (info == null && dash != null) dash.noSystemPartition("Unknown");
                     updateStatusTitle.setText("Error");
                 });
             } finally {
@@ -521,6 +565,7 @@ public class MainActivity extends Activity {
         if (!"ok".equals(i.hook)) sb.append("\n⚠ Boot hook missing: update once with the USB stick (menu 1).");
         if (!i.last.isEmpty()) sb.append("\nLast result: ").append(i.last);
         laptopView.setText(sb.toString());
+        if (dash != null) dash.showSystemPartition(info);
         String v = Updater.installedGoogleVersion(i);
         googleTitle.setText("Googlebook OS " + Feed.googleName(v, i.googleBuild));
         googleDetail.setText(v != null ? "Version " + v : "Version unknown");

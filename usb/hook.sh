@@ -1824,6 +1824,21 @@ on property:sys.gbos86.sysupdate=*
   fi
 }
 
+# Icon packs (gbOS86 Toolbox > Icon pack; usb/icons.sh, usb/icon-tool.jar). The Toolbox's root service applies a pack;
+# this service only watches for apps that are installed, updated or removed later. It ends at once when no pack is chosen.
+gbos_icons_rc() {
+  GBOS_ICONS_RC=; GBOS_ICONS_START=
+  [ -f "$G/icons.sh" ] && [ -f "$G/icon-tool.jar" ] || return 0
+  GBOS_ICONS_RC="service gbos_icons /postinstall/busybox sh /postinstall/gbos/icons.sh watch
+    user root
+    group root
+    seclabel u:r:shell:s0
+    oneshot
+    disabled
+"
+  GBOS_ICONS_START="    start gbos_icons"
+}
+
 # Qualcomm ath11k_pci (e.g. QCA6390 on Dell XPS 13 9310): Google's wpa_supplicant config forces aggressive
 # roaming (android_force_roaming_enabled=1) and periodic bgscan, while Android's ClientModeImpl and s2idle
 # resume re-enable 802.11 power save and PCIe ASPM L1 substates, causing DISASSOC_LOW_ACK, 4WAY_HANDSHAKE_TIMEOUT,
@@ -2192,6 +2207,7 @@ fi
   gbos_tablet_mode_config
   gbos_virtual_lid_config
   gbos_sysupdate_rc
+  gbos_icons_rc
   gbos_thermal_hal_select
   gbos_charge_control_hal_select
   gbos_ath11k_wifi_tuning
@@ -2415,6 +2431,8 @@ $GBOS_VIRTUAL_LID_SERVICE
 
 $GBOS_SYSUPDATE_RC
 
+$GBOS_ICONS_RC
+
 $GBOS_APPS_RC
 
 # Gservices overrides for the SetupWizard's OTA step (BLOCK_OTA, see above): retried while GoogleServicesFramework starts.
@@ -2483,6 +2501,7 @@ $GBOS_KEYLOG_START
 $GBOS_POWERBTN_START
 $GBOS_TABLET_MODE_START
 $GBOS_SYSUPDATE_START
+$GBOS_ICONS_START
 $GBOS_APPS_START
     start gbos_gservices_ota
 $GBOS_PHONEHUB_START

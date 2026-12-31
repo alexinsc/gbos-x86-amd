@@ -13,29 +13,36 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <!-- Launcher.settingsEntry() reads Google's Settings resources (is "gbOS86 updates" shown there?) -->
+    <!-- Launcher.settingsEntry() reads Google's Settings resources; icon pack intents allow IconPacks discovery -->
     <queries>
         <package android:name="com.android.settings" />
+        <intent><action android:name="org.adw.launcher.THEMES" /></intent>
+        <intent><action android:name="com.gau.go.launcherex.theme" /></intent>
+        <intent><action android:name="com.novalauncher.THEME" /></intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="com.anddoes.launcher.THEME" />
+        </intent>
     </queries>
     <application
-        android:label="gbOS86 Updater"
+        android:label="gbOS86 Toolbox"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
-        android:theme="@android:style/Theme.DeviceDefault.DayNight">
+        android:theme="@style/AppTheme">
         <!-- exported: Settings > System > Software update > "gbOS86 updates" opens it (usb/display/gbos-updater-settings.apk) -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:label="gbOS86 Updater" />
+            android:label="gbOS86 Toolbox" />
         <!-- The launcher icon. Settings > "Hide from the app list" disables this alias (Launcher.java); MainActivity stays. -->
         <activity-alias
             android:name=".LauncherEntry"
             android:targetActivity=".MainActivity"
             android:exported="true"
-            android:label="gbOS86 Updater">
+            android:label="gbOS86 Toolbox">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -44,7 +51,7 @@
         <activity
             android:name=".SettingsActivity"
             android:exported="false"
-            android:label="gbOS86 Updater settings" />
+            android:label="gbOS86 Toolbox settings" />
         <service
             android:name=".UpdateService"
             android:exported="false"

@@ -27,7 +27,7 @@ final class Updater {
     // ------------------------------------------------------------------------------------------------ the laptop
     static final class Info {
         String set = "none", commit = "unknown", superSha = "", pub = "none", reportPub = "none", pending = "none", inbox = "", hook = "", last = "";
-        long seq, googleBuild, freeKb = -1, logsKb;
+        long seq, googleBuild, freeKb = -1, totalKb = -1, logsKb;
         boolean hasKey() { return pub.matches("[0-9A-F]{768}"); }
         boolean hasReportKey() { return reportPub.matches("[0-9A-F]{768}"); }
     }
@@ -49,6 +49,7 @@ final class Updater {
         i.seq = num(m.get("seq"));
         i.googleBuild = num(m.get("google_build"));
         i.freeKb = m.containsKey("free_kb") ? num(m.get("free_kb")) : -1;
+        i.totalKb = m.containsKey("total_kb") ? num(m.get("total_kb")) : -1;
         i.logsKb = num(m.get("logs_kb"));
         return i;
     }

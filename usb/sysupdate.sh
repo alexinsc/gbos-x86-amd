@@ -75,6 +75,10 @@ su_free_kb() { # DIR
   if [ -n "$SU_TEST" ] && [ -n "${SYSUPDATE_TEST_FREE_KB:-}" ]; then echo "$SYSUPDATE_TEST_FREE_KB"; return; fi
   df -k "$1" 2>/dev/null | awk 'NR==2{print $4}'
 }
+su_total_kb() { # DIR: total size of the filesystem (the app's GBOSSYS usage bar)
+  if [ -n "$SU_TEST" ] && [ -n "${SYSUPDATE_TEST_TOTAL_KB:-}" ]; then echo "$SYSUPDATE_TEST_TOTAL_KB"; return; fi
+  df -k "$1" 2>/dev/null | awk 'NR==2{print $2}'
+}
 su_kb() { echo $(( ($1 + 1023) / 1024 )); }
 su_efi_free_kb() { # the mounted EFI partition ($EFIMNT); tests set SYSUPDATE_TEST_EFI_SIZE_KB, the size of a pretend partition
   if [ -n "$SU_TEST" ] && [ -n "${SYSUPDATE_TEST_EFI_SIZE_KB:-}" ]; then
@@ -898,6 +902,7 @@ cmd_info() {
   _k=$(su_pub_modulus "$G/sysupdate.pub" 2>/dev/null) && echo "pub=$_k" || echo "pub=none"
   _k=$(su_pub_modulus "$G/report.pub" gbos86-report-key 2>/dev/null) && echo "report_pub=$_k" || echo "report_pub=none"
   echo "free_kb=$(su_free_kb "$G")"
+  echo "total_kb=$(su_total_kb "$G")"
   echo "logs_kb=$(du -sk "$G/logs" 2>/dev/null | cut -f1)"
   if [ -f "$U/state" ]; then echo "pending=$(su_st phase)"; echo "pending_seq=$(su_st seq)"; else echo "pending=none"; fi
   echo "inbox=$(ls "$INBOX" 2>/dev/null | grep '^gbos86-update-' | grep -v '\.part$' | tr '\n' ' ')"
@@ -947,6 +952,7 @@ cmd_request() {
   _pn=$(sed -n 's/^part \([a-z][a-z0-9_]\{0,35\}\)$/\1/p' "$W/req" | head -n 1)
   _pbytes=$(sed -n 's/^bytes \([1-9][0-9]\{0,12\}\)$/\1/p' "$W/req" | head -n 1)
   _prt=$(sed -n 's/^runtime \([01]\)$/\1/p' "$W/req" | head -n 1)
+  _ipk=$(sed -n 's/^pack \([A-Za-z0-9._]\{1,128\}\)$/\1/p' "$W/req" | head -n 1)
   SU_STATUSF=$W/progress
   respond() { { echo "gbos86-sysupdate-response 1"; echo "id $_id"; echo "state $1"; shift; cat; } > "$_rs.part"; chown "$_uid:$_uid" "$_rs.part"; chmod 600 "$_rs.part"; mv -f "$_rs.part" "$_rs"; }
   echo "working" | respond running
@@ -991,6 +997,14 @@ cmd_request() {
       if settings put global show_hidden_icon_apps_enabled "$_sv" 2>"$W/se"; then echo "show_hidden_icon_apps_enabled=$_sv" | respond done
       else respond failed < "$W/se"; fi;;
     cleanup) ( set -- cleanup "$G"; if [ -n "${SU_BB:-}" ]; then "$SU_BB" sh "$0" "$@"; else sh "$0" "$@"; fi ) 2>&1 | respond done;;
+    icons)
+      # icon packs (icons.sh): pack = the pack's package for this user, "none" = every app's own icon, empty = what is set now
+      [ -f "$G/icons.sh" ] || { echo "icon packs are not installed" | respond failed; exit 1; }
+      ( while sleep 10; do echo "working $(date +%s)" | respond running; done ) & _pp=$!
+      if [ -n "$_ipk" ]; then _o=$("${SU_BB:-/postinstall/busybox}" sh "$G/icons.sh" set "$_u" "$_ipk" 2>&1); _r=$?
+      else _o=$("${SU_BB:-/postinstall/busybox}" sh "$G/icons.sh" status "$_u" 2>&1); _r=$?; fi
+      kill "$_pp" 2>/dev/null; wait "$_pp" 2>/dev/null
+      if [ $_r = 0 ]; then echo "$_o" | respond done; else echo "$_o" | tail -n 5 | respond failed; fi;;
     cfg-read) ( if [ -n "${SU_BB:-}" ]; then "$SU_BB" sh "$0" cfg-read; else sh "$0" cfg-read; fi ) 2>&1 | respond done;;
     cfg-write)
       # the boot options the user changed, KEY=value lines in files/cfg-changes.txt (the app's own, owner checked); cfg-write checks

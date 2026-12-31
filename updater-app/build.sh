@@ -17,8 +17,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 API=${API:-35}
 MIN_SDK=30
-VERSION_CODE=${VERSION_CODE:-2}
-VERSION_NAME=${VERSION_NAME:-2.0}
+VERSION_CODE=${VERSION_CODE:-3}
+VERSION_NAME=${VERSION_NAME:-2.5}
 # The update source the app checks by default (Settings > General can change it): the project's main repository (REPO in
 # tools/release.conf, where tools/release.sh publishes from main), whatever this clone's remotes are. REPO=OWNER/NAME for a
 # lab or fork build. Only without a release.conf REPO: this checkout's GitHub origin.
@@ -74,7 +74,7 @@ echo "== aapt2 link"
   --java "$OUT/gen" --min-sdk-version $MIN_SDK --target-sdk-version $API --version-code "$VERSION_CODE" --version-name "$VERSION_NAME"
 echo "== javac"
 javac -encoding UTF-8 -source 1.8 -target 1.8 -Xlint:-options -bootclasspath "$JAR" -classpath "$BT/core-lambda-stubs.jar" -d "$OUT/classes" \
-  $(find "$HERE/src" "$OUT/gen" -name '*.java')
+  $(find "$HERE/src" "$OUT/gen" -name '*.java') "$ROOT/icon-tool/src/org/gbos86/icons/Pack.java"
 echo "== d8"
 "$BT/d8" --release --min-api $MIN_SDK --lib "$JAR" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
 python3 -I - "$OUT/base.apk" "$OUT/dex/classes.dex" <<'PY'
@@ -87,7 +87,7 @@ PY
 if [ $TESTKEY = 1 ]; then
   KS=$ROOT/build/updater-app-testkey.p12; PASS=gbos86-test
   [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass "$PASS" -alias updater -keyalg RSA -keysize 3072 \
-    -validity 10000 -dname "CN=gbOS86 Updater test key" >/dev/null
+    -validity 10000 -dname "CN=gbOS86 Toolbox test key" >/dev/null
   SIGN="--ks $KS --ks-pass pass:$PASS"
 else
   KS=${GBOS86_APP_KEYSTORE:-$HOME/.config/gbos86/updater-app.p12}
@@ -98,7 +98,7 @@ else
   if [ ! -f "$KS" ]; then
     echo "== making the release signing key $KS (back it up somewhere safe)"
     keytool -genkeypair -keystore "$KS" -storetype PKCS12 ${GBOS86_APP_KEYSTORE_PASS:+-storepass "$GBOS86_APP_KEYSTORE_PASS"} \
-      -alias updater -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=gbOS86 Updater"
+      -alias updater -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=gbOS86 Toolbox"
     chmod 600 "$KS"
   fi
   SIGN="--ks $KS${GBOS86_APP_KEYSTORE_PASS:+ --ks-pass env:GBOS86_APP_KEYSTORE_PASS}"

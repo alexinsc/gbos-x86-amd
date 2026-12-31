@@ -1,78 +1,51 @@
 package org.gbos86.updater;
 
 import android.app.Activity;
-import android.graphics.Color;
-import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.InputType;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import org.gbos86.updater.ui.M3;
 import org.gbos86.updater.ui.M3Theme;
 
 /**
- * Settings (Material 3 Edition):
- * Organised into General and Experimental categories via M3 Segmented Buttons,
- * housed in surface container cards.
+ * Settings (Material 3): top app bar with Back, General and Boot options tabs, Appearance (system colors), Icon packs,
+ * App access (hide launcher icon when Settings entry is active), and Update source.
  */
 public class SettingsActivity extends Activity {
     private LinearLayout contentCol;
-    private boolean onExperimental;
+    private static final int GENERAL = 0, EXPERIMENTAL = 1;
+    private int tab;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        M3Theme.applyWindowTheme(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = M3.dp(this, 16);
-        root.setPadding(pad, pad, pad, pad * 2);
+        root.setPadding(0, 0, 0, M3.dp(this, 24));
 
-        // ---------------------------------------------------------------- Top App Header with Back
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(0, M3.dp(this, 8), 0, M3.dp(this, 16));
+        View appBar = M3.topAppBar(this, "Settings", R.drawable.ic_arrow_back, "Back", v -> finish());
 
-        Button backBtn = M3.tonalButton(this, "← Back", v -> finish());
-        header.addView(backBtn);
-
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        titleCol.setPadding(M3.dp(this, 16), 0, 0, 0);
-        titleCol.addView(M3.eyebrow(this, "PREFERENCES"));
-        titleCol.addView(M3.headline(this, "Settings"));
-        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
-
-        root.addView(header);
-
-        // ---------------------------------------------------------------- Segmented Control (Tabs)
-        LinearLayout tabs = M3.segmentedControl(this, new String[] {"General", "Experimental"},
-                (saved != null && saved.getBoolean("exp")) ? 1 : 0, index -> show(index == 1));
+        int first = saved != null ? saved.getInt("tab", GENERAL) : GENERAL;
+        LinearLayout tabs = M3.tabs(this, new String[] {"General", "Boot options"}, first, this::show);
         root.addView(tabs);
         addMarginBottom(tabs, 16);
 
-        // ---------------------------------------------------------------- Content Container
         contentCol = new LinearLayout(this);
         contentCol.setOrientation(LinearLayout.VERTICAL);
         root.addView(contentCol);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(M3Theme.surface(this));
-        View scaffold = M3.responsiveScaffold(this, root, 720);
-        scroll.addView(scaffold);
-        setContentView(scroll);
-
-        show(saved != null && saved.getBoolean("exp"));
+        setContentView(M3.screen(this, appBar, root, 720));
+        show(first);
     }
 
     private void addMarginBottom(View v, int dp) {
@@ -85,182 +58,139 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putBoolean("exp", onExperimental);
+        out.putInt("tab", tab);
     }
 
-    private void show(boolean exp) {
-        onExperimental = exp;
+    private void show(int index) {
+        tab = index;
         contentCol.removeAllViews();
-        if (exp) experimental();
+        if (index == EXPERIMENTAL) experimental();
         else general();
     }
 
-    // ---------------------------------------------------------------- General Settings Tab
-    private void general() {
-        // Card 1: Automated Checks
-        LinearLayout schedCard = M3.card(this, 20);
-        schedCard.addView(M3.eyebrow(this, "AUTOMATED CHECKS"));
-        TextView schedTitle = M3.titleLarge(this, "Background Updates");
-        schedTitle.setPadding(0, M3.dp(this, 4), 0, M3.dp(this, 8));
-        schedCard.addView(schedTitle);
+    private LinearLayout card(String label, String title) {
+        LinearLayout card = M3.card(this, 24);
+        card.addView(M3.eyebrow(this, label));
+        TextView t = M3.titleLarge(this, title);
+        t.setPadding(0, M3.dp(this, 4), 0, M3.dp(this, 8));
+        card.addView(t);
+        return card;
+    }
 
+    private void general() {
+        LinearLayout schedCard = card("Automatic checks", "Background updates");
         schedCard.addView(checkTile("Check for updates at boot", Prefs.CHECK_BOOT, true,
                 "Checks the signed feed automatically when the laptop finishes starting."));
-        schedCard.addView(M3.divider(this));
         schedCard.addView(checkTile("Check once a day", Prefs.CHECK_DAILY, true,
                 "Schedules a low-power background check every 24 hours."));
         contentCol.addView(schedCard);
         addMarginBottom(schedCard, 16);
 
-        // Card 2: Storage Maintenance
-        LinearLayout storageCard = M3.card(this, 20);
-        storageCard.addView(M3.eyebrow(this, "STORAGE MANAGEMENT"));
-        TextView storTitle = M3.titleLarge(this, "Disk Maintenance");
-        storTitle.setPadding(0, M3.dp(this, 4), 0, M3.dp(this, 8));
-        storageCard.addView(storTitle);
-
+        LinearLayout storageCard = card("Storage", "Disk maintenance");
         storageCard.addView(checkTile("Prune old boot logs when space is tight", Prefs.PRUNE_LOGS, false,
                 "Deletes older boot logs from GBOSSYS if needed before staging an update. The newest 3 boots' logs are always kept."));
         contentCol.addView(storageCard);
         addMarginBottom(storageCard, 16);
 
-        // Card: Google builds (the Android system image, super.img), from Google's own download
-        LinearLayout featCard = M3.card(this, 20);
-        featCard.addView(M3.eyebrow(this, "GOOGLE BUILDS"));
-        TextView featTitle = M3.titleLarge(this, "Google system image");
-        featTitle.setPadding(0, M3.dp(this, 4), 0, M3.dp(this, 8));
-        featCard.addView(featTitle);
-
+        LinearLayout featCard = card("Google builds", "Google system image");
         featCard.addView(checkTile("Download new Google builds from Google", Prefs.EXP_GOOGLE, Prefs.GOOGLE_DIRECT_DEFAULT,
-                "Some updates bring a new Google build (the Android system image, super.img). It is Google's, so it is not on GitHub: "
-                        + "the app reads Google's official recovery image from dl.google.com, takes only the partitions it needs, and "
-                        + "rebuilds super.img on this laptop. The update's own patches for that build come signed with the update.\n\n"
-                        + "Before it starts, the app shows how much it will download and asks you.\n"
-                        + "• Network: several GB (Google's file is about 7.7 GB; it is read up to the last partition needed). Use Wi-Fi "
-                        + "without a data limit.\n"
-                        + "• Storage: about 4 GB free on this laptop's data partition while it works, and about 3.8 GB on GBOSSYS.\n"
-                        + "• Time: often an hour or more. Keep the laptop plugged in and awake; if the app is closed, Google's part starts over.\n"
-                        + "• Safety: every partition and the result must match the hashes in the signed update before anything is installed.\n\n"
-                        + "Turned off, an update that needs a new Google build is installed with the USB stick (menu 1)."));
+                "When an update brings a new Google build (super.img), reads Google's official recovery image from dl.google.com, "
+                        + "extracts only needed partitions, verifies hashes, and rebuilds super.img locally."));
         contentCol.addView(featCard);
         addMarginBottom(featCard, 16);
 
-        // Card: where the app appears (launcher icon / Google's Settings entry)
-        LinearLayout appCard = M3.card(this, 20);
-        appCard.addView(M3.eyebrow(this, "APP ACCESS"));
-        TextView appTitle = M3.titleLarge(this, "Where gbOS86 Updater appears");
-        appTitle.setPadding(0, M3.dp(this, 4), 0, M3.dp(this, 8));
-        appCard.addView(appTitle);
+        LinearLayout lookCard = card("Appearance", "Colors");
+        lookCard.addView(checkTile("Use the system colors", M3Theme.SYSTEM_COLORS, false,
+                "Follows your wallpaper's colors (Android 12+). Off: gbOS86's own palette."));
+        contentCol.addView(lookCard);
+        addMarginBottom(lookCard, 16);
+
+        View iconCard = IconPacks.card(this);
+        contentCol.addView(iconCard);
+        addMarginBottom(iconCard, 16);
+
+        LinearLayout appCard = card("App access", "Where gbOS86 Toolbox appears");
         final boolean entry = Launcher.settingsEntry(this);
-        final CheckBox hideCb = new CheckBox(this);
-        hideCb.setText("Hide from the app list");
-        hideCb.setTextSize(15);
-        hideCb.setTextColor(M3Theme.onSurface(this));
-        hideCb.setChecked(Launcher.hidden(this));
-        hideCb.setEnabled(entry || Launcher.hidden(this));
-        final TextView hideMsg = M3.bodySmall(this, entry
+        final boolean[] quiet = {false};
+        final Switch[] hideSw = new Switch[1];
+        final TextView[] hideMsg = new TextView[1];
+        final LinearLayout hideTile = M3.switchTile(this, "Hide from the app list", Launcher.hidden(this), entry
                 ? "Settings > System > Software update > gbOS86 updates opens this app, so its icon can be hidden."
-                : "Not available: Settings has no \"gbOS86 updates\" entry on this system (it comes with gbOS86's boot hook; "
-                        + "SETTINGS_UPDATER=0 in gbos.cfg turns it off). The icon stays so the app remains reachable.");
-        hideMsg.setPadding(M3.dp(this, 32), M3.dp(this, 2), 0, M3.dp(this, 4));
-        final boolean[] quiet = {false};   // true while the box is set to the real state (not a user's tap)
-        hideCb.setOnCheckedChangeListener((b, on) -> {
-            if (quiet[0]) return;
-            hideCb.setEnabled(false);
-            new Thread(() -> {
-                String m = Launcher.setHidden(this, on);
-                runOnUiThread(() -> {
-                    hideMsg.setText(m);
-                    quiet[0] = true;
-                    hideCb.setChecked(Launcher.hidden(this));
-                    quiet[0] = false;
-                    hideCb.setEnabled(Launcher.settingsEntry(this) || Launcher.hidden(this));
-                });
-            }).start();
-        });
-        appCard.addView(hideCb);
-        appCard.addView(hideMsg);
+                : "Not available: Settings has no \"gbOS86 updates\" entry on this system (SETTINGS_UPDATER=0 in gbos.cfg turns it off).",
+                (sw, on) -> {
+                    if (quiet[0]) return;
+                    View tile = (View) sw.getParent();
+                    M3.setTileEnabled(tile, false);
+                    new Thread(() -> {
+                        String m = Launcher.setHidden(this, on);
+                        runOnUiThread(() -> {
+                            hideMsg[0].setText(m);
+                            quiet[0] = true;
+                            hideSw[0].setChecked(Launcher.hidden(this));
+                            quiet[0] = false;
+                            M3.setTileEnabled(tile, Launcher.settingsEntry(this) || Launcher.hidden(this));
+                        });
+                    }).start();
+                }, hideSw, hideMsg);
+        M3.setTileEnabled(hideTile, entry || Launcher.hidden(this));
+        appCard.addView(hideTile);
         contentCol.addView(appCard);
         addMarginBottom(appCard, 16);
 
-        // Card 3: Update Source Feed
-        LinearLayout sourceCard = M3.card(this, 20);
-        sourceCard.addView(M3.eyebrow(this, "UPDATE SOURCE"));
-        TextView srcTitle = M3.titleLarge(this, "Release Repository");
-        srcTitle.setPadding(0, M3.dp(this, 4), 0, M3.dp(this, 4));
-        sourceCard.addView(srcTitle);
-
+        LinearLayout sourceCard = card("Update source", "Release repository");
         TextView srcDesc = M3.body(this, "The GitHub repository whose releases hold gbOS86's updates (OWNER/NAME). Whatever the source, this laptop "
                 + "installs only updates signed with the key in its gbos/sysupdate.pub.");
-        srcDesc.setPadding(0, 0, 0, M3.dp(this, 12));
+        srcDesc.setPadding(0, 0, 0, M3.dp(this, 16));
         sourceCard.addView(srcDesc);
 
         final EditText src = new EditText(this);
         src.setSingleLine(true);
         src.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         src.setText(Prefs.source(this));
-        src.setTextColor(M3Theme.onSurface(this));
-        src.setTextSize(14);
-        int epad = M3.dp(this, 14);
-        src.setPadding(epad, epad, epad, epad);
-        src.setBackground(M3.roundRectBorder(M3Theme.surfaceContainerHigh(this), M3Theme.outlineVariant(this), M3.dp(this, 1), M3.dp(this, 12)));
-        sourceCard.addView(src);
+        src.setHint("OWNER/NAME");
+        sourceCard.addView(M3.textField(this, "Repository", src));
 
         final TextView srcMsg = M3.bodySmall(this, "");
-        srcMsg.setPadding(0, M3.dp(this, 6), 0, M3.dp(this, 10));
+        srcMsg.setPadding(0, M3.dp(this, 8), 0, 0);
+        srcMsg.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
 
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        ViewGroup btnRow = M3.buttonRow(this);
         btnRow.setPadding(0, M3.dp(this, 12), 0, 0);
-
         Button saveBtn = M3.filledButton(this, "Save source", v -> {
             String s = src.getText().toString().trim();
             if (!Prefs.validSource(s)) {
-                srcMsg.setText("Enter as OWNER/NAME, for example the project's own repository.");
+                srcMsg.setText("Enter as OWNER/NAME, for example alexinsc/gbos-x86-amd.");
                 srcMsg.setTextColor(M3Theme.error(this));
                 return;
             }
             Prefs.get(this).edit().putString(Prefs.SOURCE, s.equals(BuildInfo.DEFAULT_REPO) ? "" : s).apply();
-            srcMsg.setText("✓ Saved.");
+            M3.symbols(srcMsg, "✓ Saved.");
             srcMsg.setTextColor(M3Theme.success(this));
         });
-
         Button defBtn = M3.outlinedButton(this, "Restore default", v -> {
             Prefs.get(this).edit().remove(Prefs.SOURCE).apply();
             src.setText(Prefs.source(this));
             srcMsg.setText(BuildInfo.DEFAULT_REPO.isEmpty() ? "This app was built without a default source." : "Restored to default source.");
             srcMsg.setTextColor(M3Theme.onSurfaceVariant(this));
         });
-
         btnRow.addView(saveBtn);
-        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) saveBtn.getLayoutParams();
-        lp.setMarginEnd(M3.dp(this, 10));
-        saveBtn.setLayoutParams(lp);
         btnRow.addView(defBtn);
-
         sourceCard.addView(btnRow);
         sourceCard.addView(srcMsg);
-
         contentCol.addView(sourceCard);
     }
 
-    // ---------------------------------------------------------------- Experimental Tab
     private void experimental() {
-        // Warning Banner Card
         LinearLayout warnCard = M3.card(this, 20);
         warnCard.setBackground(M3.roundRectBorder(M3Theme.warningContainer(this), M3Theme.warning(this), M3.dp(this, 1), M3.dp(this, 20)));
-
-        TextView warnEyebrow = M3.eyebrow(this, "EXPERIMENTAL FEATURES");
+        TextView warnEyebrow = M3.eyebrow(this, "GBOS.CFG EDITOR");
         warnEyebrow.setTextColor(M3Theme.onWarningContainer(this));
         warnCard.addView(warnEyebrow);
-
-        TextView warnTitle = M3.titleLarge(this, "Proceed with Caution");
+        TextView warnTitle = M3.titleLarge(this, "Boot options");
         warnTitle.setTextColor(M3Theme.onWarningContainer(this));
         warnTitle.setPadding(0, M3.dp(this, 4), 0, M3.dp(this, 6));
         warnCard.addView(warnTitle);
-
-        TextView warn = M3.body(this, "These features are new and less tested. They can consume substantial network data and disk space. "
-                + "Leave them disabled unless you specifically require them.");
+        TextView warn = M3.body(this, "Changes are validated and written to gbos.cfg on GBOSSYS. They take effect on the next reboot.");
         warn.setTextColor(M3Theme.onWarningContainer(this));
         warnCard.addView(warn);
         contentCol.addView(warnCard);
@@ -269,7 +199,6 @@ public class SettingsActivity extends Activity {
         contentCol.addView(BootOptions.card(this));
     }
 
-    // ---------------------------------------------------------------- UI Helpers
     private View checkTile(String label, final String key, boolean def, String help) {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);

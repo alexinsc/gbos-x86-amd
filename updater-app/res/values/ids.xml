@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The bug report's text field: a fixed id, so that Android keeps the text when it makes the window again (rotation, new size). -->
+    <item type="id" name="report_text" />
+    <!-- The scrolling part of a screen: Android keeps the place when it makes the window again (an icon pack changes our icon too). -->
+    <item type="id" name="screen_scroll" />
+    <item type="id" name="screen_scroll_2" />
+</resources>
