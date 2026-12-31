@@ -1,0 +1,23 @@
+Game keys: CapivaOS PcKeyMapper
+  https://github.com/mateusseiboth/android_packages_apps_PcKeyMapper
+  commit 07d7a1cefe2db6074ba1fdf062f236c1408a274a (2026-12-19), GPL-3.0 (LICENSE)
+  Files: core/src/org/lineageos, src/org/lineageos, res
+
+Game Bar & privileged helper: Project Dessert x86
+  https://github.com/Stark869/project-dessert-x86 (gamebar-app/, usb/gamebar_prep.sh)
+  - Gradle build instead of Soong.
+  - Calls that need the platform key (touch injection, mouse acceleration, focused task,
+    switching the accessibility service on) go through PrivilegedPort to a helper process
+    that runs as Android's shell user.
+  - "Hide keyboard and mouse from this game" removed: it needs CapivaOS's changes to Android itself.
+
+Hardware readings: DessertBar 0.1.6 alpha (de.dessertbar.monitor)
+  Used with the author's permission (confirmed by upstream Project Dessert x86 on 2026-12-20).
+  DessertBar follows ideas of BentoBar (Meridian11 LLC, MIT, https://github.com/Meridian11Labs/bentobar),
+  whose notice is kept in assets/BentoBar-LICENSE.txt.
+
+Changes by gbOS86 (2026-12-31):
+- Rebranded user-facing strings, banner, and window titles to "gbOS86 Game Bar".
+- Application id org.gbos86.gamebar, helper socket gbos86.gamebar, prefs gbos86_gamebar.
+- Build script adapted for Gradle 8.14 and ~/.config/gbos86/updater-app.p12 (alias updater).
+- Added AMD zenpower hwmon support alongside k10temp (Tdie preferred, Tctl fallback).

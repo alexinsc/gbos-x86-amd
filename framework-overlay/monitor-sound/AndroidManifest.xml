@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- gbOS86: automatic HDMI/DisplayPort monitor audio switching (ported from Stark869/project-dessert-x86). Static overlay
+     of framework-res, staged in /vendor/overlay by usb/hook.sh (gbos_monitor_sound). Built by tools/build_framework_overlays.sh. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.gbos86.overlay.monitor.sound">
+    <uses-sdk android:minSdkVersion="37" android:targetSdkVersion="37" />
+    <application android:hasCode="false" />
+    <overlay android:targetPackage="android" android:isStatic="true" android:priority="105" />
+</manifest>

@@ -383,6 +383,86 @@ gbos_login_on_monitor() {
 }
 # --- end wave2 hardening ---
 
+# External NTFS drives (NTFS_DRIVES=ro, read-only, or rw, also writing; default off).
+# Ported from Stark869/project-dessert-x86. Fails closed on any missing file, hash mismatch, or insmod failure.
+# Uses a dedicated 4 MiB tmpfs (matching gbos_hwc_cleanup) when GBOS_NTFS_TMP is unset so /system/bin/vold
+# never turns "(deleted)" after switch_root cleans /tmp.
+gbos_ntfs() { # [VOLD]
+  GBOS_NTFS_RC=
+  _vtgt=${1:-${NEWROOT:-/new}/system/bin/vold}
+  case "${NTFS_DRIVES:-0}" in
+    ro) _nw="read-only";;
+    rw) _nw="for reading and writing";;
+    *) return 0;;
+  esac
+  _np=$G/patched/vold-ntfs-$NTFS_DRIVES.patch
+  _nd=${GBOS_NTFS_TMP:-/tmp/gbos_ntfs}
+  _nt=$_nd/gbos_vold
+  _n_tmpfs=0
+  _ninsmod=${GBOS_INSMOD:-insmod}
+  _nmount=${GBOS_MOUNT:-mount}
+  _numount=${GBOS_UMOUNT:-umount}
+  if [ ! -f "$_np" ] || [ ! -f "$G/kmod/gbos-ntfs.ko" ]; then
+    log "hook: NTFS_DRIVES=$NTFS_DRIVES but the patch or driver is missing: NTFS drives not supported"
+    return 1
+  fi
+  _norig=$(awk '$1=="orig"{print $2; exit}' "$_np")
+  _nnew=$(awk '$1=="new"{print $2; exit}' "$_np")
+  if [ -z "$_norig" ] || [ -z "$_nnew" ]; then
+    log "hook: NTFS_DRIVES: invalid patch header in $_np"
+    return 1
+  fi
+  if [ "$(sha256sum "$_vtgt" 2>/dev/null | cut -d' ' -f1)" != "$_norig" ]; then
+    log "hook: NTFS_DRIVES: vold NOT patched (unexpected original, new Google build?): NTFS drives not supported"
+    return 1
+  fi
+  if [ -z "${GBOS_NTFS_TMP:-}" ]; then
+    if ! mkdir -p "$_nd" || ! "$_nmount" -t tmpfs -o size=4m,mode=0755 tmpfs "$_nd"; then
+      log "hook: NTFS_DRIVES: tmpfs mount FAILED on $_nd: NTFS drives not supported"
+      return 1
+    fi
+    _n_tmpfs=1
+  elif ! mkdir -p "$_nd"; then
+    log "hook: NTFS_DRIVES: cannot create $_nd: NTFS drives not supported"
+    return 1
+  fi
+  if ! cp "$_vtgt" "$_nt" || ! chmod 755 "$_nt"; then
+    rm -f "$_nt"
+    [ "$_n_tmpfs" = 1 ] && "$_numount" "$_nd" 2>/dev/null || true
+    log "hook: NTFS_DRIVES: copy of vold FAILED: NTFS drives not supported"
+    return 1
+  fi
+  _nok=1
+  while read -r _nk _no _nb _nrest; do
+    [ "$_nk" = at ] || continue
+    case "$_no" in ''|*[!0-9]*) _nok=0; break;; esac
+    [ -n "$_nb" ] || { _nok=0; break; }
+    printf "$_nb" | dd of="$_nt" bs=1 seek="$_no" conv=notrunc 2>/dev/null || { _nok=0; break; }
+  done < "$_np"
+  if [ "$_nok" != 1 ] || [ "$(sha256sum "$_nt" 2>/dev/null | cut -d' ' -f1)" != "$_nnew" ]; then
+    rm -f "$_nt"
+    [ "$_n_tmpfs" = 1 ] && "$_numount" "$_nd" 2>/dev/null || true
+    log "hook: NTFS_DRIVES: patching vold FAILED, Google's kept: NTFS drives not supported"
+    return 1
+  fi
+  if ! "$_ninsmod" "$G/kmod/gbos-ntfs.ko"; then
+    rm -f "$_nt"
+    [ "$_n_tmpfs" = 1 ] && "$_numount" "$_nd" 2>/dev/null || true
+    log "hook: NTFS_DRIVES: gbos-ntfs.ko load FAILED: NTFS drives not supported"
+    return 1
+  fi
+  if ! "$_nmount" --bind "$_nt" "$_vtgt"; then
+    rm -f "$_nt"
+    [ "$_n_tmpfs" = 1 ] && "$_numount" "$_nd" 2>/dev/null || true
+    log "hook: NTFS_DRIVES: vold bind FAILED: NTFS drives not supported"
+    return 1
+  fi
+  [ "$_n_tmpfs" = 1 ] && "$_numount" "$_nd" 2>/dev/null || true
+  # init starts vold in its own SELinux domain only when the file has vold's label, and the copy has none
+  GBOS_NTFS_RC="    restorecon ${_vtgt#${NEWROOT:-/new}}"
+  log "hook: NTFS_DRIVES=$NTFS_DRIVES: external NTFS drives open $_nw (vold patched, driver loaded)"
+}
+
 # The HID-IIO sensor HAL runs as system and writes these attributes when activating or batching.
 # The stock ueventd rules cover an unprefixed sampling_frequency, but HID exposes the prefixed names.
 gbos_sensor_ueventd() {
@@ -586,6 +666,65 @@ gbos_settings_updater_entry() {
   log "hook: Settings updater entry added (Settings > System > Software update > gbOS86 updates; $_su_apk in /vendor/overlay)"
 }
 gbos_settings_updater_entry
+
+# Automatic monitor audio switching (MONITOR_SOUND=1, off by default). Built by tools/build_framework_overlays.sh.
+gbos_monitor_sound() {
+  _ms_dir=${NEWROOT:-/new}/vendor/overlay
+  _ms_apk=gbos-monitor-sound.apk
+  _ms_src=$G/display/$_ms_apk
+  [ "${MONITOR_SOUND:-0}" = 1 ] || return 0
+  [ -s "$_ms_src" ] || { log "hook: monitor sound NOT automatic ($_ms_apk is missing)"; return 1; }
+  if ! { cp "$_ms_src" "$_ms_dir/$_ms_apk.part" 2>/dev/null && mv -f "$_ms_dir/$_ms_apk.part" "$_ms_dir/$_ms_apk"; }; then
+    rm -f "$_ms_dir/$_ms_apk.part" 2>/dev/null
+    if ! { mkdir -p /tmp/vovl && mount --bind "$_ms_dir" /tmp/vovl && mount -t tmpfs -o mode=0755 tmpfs "$_ms_dir"; }; then
+      log "hook: monitor sound NOT automatic (cannot make /vendor/overlay writable)"; return 1
+    fi
+    for _ms_f in /tmp/vovl/*; do
+      [ -f "$_ms_f" ] || continue
+      touch "$_ms_dir/${_ms_f##*/}" && mount --bind "$_ms_f" "$_ms_dir/${_ms_f##*/}" \
+        || log "hook: monitor sound overlay: could not keep the overlay ${_ms_f##*/}"
+    done
+    cp "$_ms_src" "$_ms_dir/$_ms_apk" || { log "hook: monitor sound NOT automatic (copy failed)"; return 1; }
+  fi
+  chmod 0644 "$_ms_dir/$_ms_apk"
+  log "hook: monitor sound: a connected monitor with sound becomes the output ($_ms_apk in /vendor/overlay)"
+}
+gbos_monitor_sound
+
+# Private Space and app cloning (USER_PROFILES=1 default; 0 keeps Google's setting). Must live in /product/overlay (priority 201 > 200).
+gbos_user_profiles() {
+  _ut_dir=${NEWROOT:-/new}/product/overlay
+  _ut_apk=gbos-user-types.apk
+  _ut_src=$G/display/$_ut_apk
+  _ut_keep=${GBOS_UT_KEEP:-/tmp/povl}
+  [ "${USER_PROFILES:-1}" = 0 ] && { log "hook: Private Space and app cloning left off (USER_PROFILES=0)"; return 0; }
+  [ -s "$_ut_src" ] && [ -d "$_ut_dir" ] || return 0
+  cmp -s "$_ut_src" "$_ut_dir/$_ut_apk" && { log "hook: Private Space and app cloning overlay in place"; return 0; }
+  if ! { cp "$_ut_src" "$_ut_dir/$_ut_apk.part" 2>/dev/null && mv -f "$_ut_dir/$_ut_apk.part" "$_ut_dir/$_ut_apk"; }; then
+    rm -f "$_ut_dir/$_ut_apk.part" 2>/dev/null
+    if ! { mkdir -p "$_ut_keep" && mount --bind "$_ut_dir" "$_ut_keep" && mount -t tmpfs -o mode=0755 tmpfs "$_ut_dir"; }; then
+      log "hook: Private Space and app cloning NOT enabled (cannot make /product/overlay writable)"; return 1
+    fi
+    _ut_lost=0
+    for _ut_f in "$_ut_keep"/*; do
+      [ -e "$_ut_f" ] || continue
+      if [ -d "$_ut_f" ]; then
+        mkdir "$_ut_dir/${_ut_f##*/}" && mount --bind "$_ut_f" "$_ut_dir/${_ut_f##*/}" || _ut_lost=$((_ut_lost + 1))
+      else
+        touch "$_ut_dir/${_ut_f##*/}" && mount --bind "$_ut_f" "$_ut_dir/${_ut_f##*/}" || _ut_lost=$((_ut_lost + 1))
+      fi
+    done
+    if [ "$_ut_lost" != 0 ]; then
+      umount -l "$_ut_dir" 2>/dev/null
+      log "hook: Private Space and app cloning NOT enabled ($_ut_lost of Google's product overlays could not be kept; /product/overlay restored)"
+      return 1
+    fi
+    cp "$_ut_src" "$_ut_dir/$_ut_apk" || { umount -l "$_ut_dir" 2>/dev/null; log "hook: Private Space and app cloning NOT enabled (copy failed)"; return 1; }
+  fi
+  chmod 0644 "$_ut_dir/$_ut_apk"
+  log "hook: Private Space and app cloning enabled ($_ut_apk in /product/overlay)"
+}
+gbos_user_profiles
 
 # Input devices Android should never open (gbos.cfg IGNORE_INPUT_DEVICES="name, name", exact names from
 # /proc/bus/input/devices). A wireless mouse's receiver often has a full keyboard interface ("2.4G Receiver" 3554:fc06
@@ -1778,6 +1917,49 @@ gbos_virtual_lid_config() {
   log "hook: virtual lid switch (open) queued: $_vl_why"
 }
 
+# --- cpu limits (tested by tools/test_power_limits.sh) ---
+# Per-power-source CPU limits (CPU_MAX_, CPU_TURBO_, CPU_EPP_ with BAT or AC) and opt-in AMD ABM
+# (PANEL_POWER_SAVING=1) from gbos.cfg. Anything unknown sanitizes to auto/0.
+# When all seven are unset/auto/0, no service, no property, and no log line are emitted.
+gbos_cpu_limits_set() { # MAX TURBO EPP -> sanitized "MAX TURBO EPP"
+  case "${1:-}" in 30|40|50|60|70|80|90) _lm=$1 ;; *) _lm=auto ;; esac
+  case "${2:-}" in off) _lt=off ;; *) _lt=auto ;; esac
+  case "${3:-}" in performance|balance_performance|balance_power|power) _le=$3 ;; *) _le=auto ;; esac
+  echo "$_lm $_lt $_le"
+}
+gbos_cpu_limits_config() {
+  GBOS_CPU_LIMITS_RC=
+  GBOS_CPU_BAT=$(gbos_cpu_limits_set "${CPU_MAX_BAT:-}" "${CPU_TURBO_BAT:-}" "${CPU_EPP_BAT:-}")
+  GBOS_CPU_AC=$(gbos_cpu_limits_set "${CPU_MAX_AC:-}" "${CPU_TURBO_AC:-}" "${CPU_EPP_AC:-}")
+  case "${PANEL_POWER_SAVING:-0}" in
+    1|2|3|4) GBOS_PANEL_ABM=$PANEL_POWER_SAVING ;;
+    *) GBOS_PANEL_ABM=0 ;;
+  esac
+  GBOS_CPU_LIMITS_ANY=0
+  [ "$GBOS_CPU_BAT/$GBOS_CPU_AC" != "auto auto auto/auto auto auto" ] && GBOS_CPU_LIMITS_ANY=1
+  [ "$GBOS_CPU_LIMITS_ANY" = 1 ] || [ "$GBOS_PANEL_ABM" != 0 ] || return 0
+  GBOS_CPU_LIMITS_RC="# User CPU limits and/or AMD ABM panel power saving (optimize.sh cpu-limits), event-driven via busybox uevent.
+service gbos_cpu_limits /system/bin/sh /postinstall/gbos/optimize.sh cpu-limits watch
+    user root
+    group root
+    seclabel u:r:shell:s0
+    disabled
+
+on property:vendor.powertool.init=1
+    start gbos_cpu_limits"
+  log "hook: CPU limits: bat '$GBOS_CPU_BAT', ac '$GBOS_CPU_AC' (max turbo EPP), panel ABM='$GBOS_PANEL_ABM'"
+}
+gbos_cpu_limits_props() { # build.prop lines
+  [ -n "${GBOS_CPU_LIMITS_RC:-}" ] || return 0
+  if [ "${GBOS_CPU_LIMITS_ANY:-0}" = 1 ]; then
+    echo "ro.gbos.cpu_limits_battery=$GBOS_CPU_BAT"
+    echo "ro.gbos.cpu_limits_ac=$GBOS_CPU_AC"
+  fi
+  [ "${GBOS_PANEL_ABM:-0}" != 0 ] && echo "ro.gbos.panel_power_saving=$GBOS_PANEL_ABM"
+  return 0
+}
+# --- end cpu limits ---
+
 # System updater (usb/sysupdate.sh, docs/system-update.md). Two optional parts of gbos.rc:
 #  - while an update is being tried (gbos/update/state says phase=trying): mark that Android was reached (stage0 then never rolls a new
 #    Google build back on its own, /data may be upgraded) and, a minute after boot_completed, record the boot as good (update/boot-ok).
@@ -1966,6 +2148,59 @@ gbos_apps_rc() {
   GBOS_APPS_START="    start gbos_apps_install"
   log "hook: bundled apps install service queued ($(ls "$G/apps"/*.apk 2>/dev/null | wc -l | tr -d ' ') apk)"
 }
+
+# SystemUI / WindowManager system flags (usb/system_flags.sh).
+gbos_system_flags_rc() {
+  GBOS_FLAGS_ARGS= GBOS_FLAGS_EARLY= GBOS_FLAGS_LATE= GBOS_FLAGS_RC=
+  [ -f "$G/system_flags.sh" ] || return 0
+  for _sf in "UI_BLUR=${UI_BLUR:-}" "WINDOW_CORNERS=${WINDOW_CORNERS:-}" "WINDOW_SHADOWS=${WINDOW_SHADOWS:-}" \
+      "WINDOW_LIMIT=${WINDOW_LIMIT:-}" "DESK_LIMIT=${DESK_LIMIT:-}"; do
+    GBOS_FLAGS_ARGS="$GBOS_FLAGS_ARGS ${_sf%%=*}=$(printf %s "${_sf#*=}" | tr -cd 'A-Za-z0-9')"
+  done
+  GBOS_FLAGS_EARLY="    start gbos_flags_early"
+  GBOS_FLAGS_LATE="    start gbos_flags_late"
+  GBOS_FLAGS_RC="service gbos_flags_early /system/bin/sh /postinstall/gbos/system_flags.sh early /postinstall/gbos/logs/boot-$N/system-flags.txt$GBOS_FLAGS_ARGS
+    user root
+    group root
+    seclabel u:r:shell:s0
+    oneshot
+    disabled
+service gbos_flags_late /system/bin/sh /postinstall/gbos/system_flags.sh late /postinstall/gbos/logs/boot-$N/system-flags.txt$GBOS_FLAGS_ARGS
+    user root
+    group root
+    seclabel u:r:shell:s0
+    oneshot
+    disabled"
+  log "hook: system flags:$GBOS_FLAGS_ARGS"
+}
+
+# --- gamebar service (tools/test_gamebar.sh) ---
+# gbOS86 Game Bar's helper (gamebar-app/, usb/gamebar_prep.sh): a process of the shell user that injects the game keys' touches
+# for the installed app (apps_install.sh installs it from apps/gbos86-gamebar.apk). gbos_gamebar_prep (root, oneshot) copies
+# the APK to /data/gbos-gamebar/helper.apk and starts gbos_gamebar, which runs the helper from that copy and is restarted by
+# init. GAMEBAR=0 in gbos.cfg: no helper (the bar still works, game keys do not). No "$" in these .rc lines.
+# init starts a shell, and that the helper: Zygisk Next takes over every app_process that init itself starts.
+gbos_gamebar_rc() {
+  GBOS_GAMEBAR_RC=; GBOS_GAMEBAR_START=
+  [ -f "$G/apps/gbos86-gamebar.apk" ] && [ -f "$G/gamebar_prep.sh" ] || return 0
+  [ "${GAMEBAR:-1}" = 0 ] && { log "hook: gamebar: helper off (GAMEBAR=0)"; return 0; }
+  GBOS_GAMEBAR_RC="service gbos_gamebar_prep /postinstall/busybox sh /postinstall/gbos/gamebar_prep.sh /postinstall/gbos $N
+    user root
+    group root
+    seclabel u:r:shell:s0
+    oneshot
+    disabled
+
+service gbos_gamebar /system/bin/sh -c \"exec /system/bin/app_process -Djava.class.path=/data/gbos-gamebar/helper.apk /system/bin --nice-name=gbos_gamebar org.gbos86.gamebar.helper.HelperMain\"
+    user shell
+    group shell input
+    seclabel u:r:shell:s0
+    disabled
+"
+  GBOS_GAMEBAR_START="    start gbos_gamebar_prep"
+  log "hook: gamebar helper service queued"
+}
+# --- end gamebar service ---
 
 # Logcat to the stick: expose the USB volume inside Android at /postinstall, and overlay
 # /system/etc/init with a copy plus gbos.rc (a logcat service writing to this boot's log dir).
@@ -2206,6 +2441,7 @@ fi
   fi
   gbos_tablet_mode_config
   gbos_virtual_lid_config
+  gbos_cpu_limits_config
   gbos_sysupdate_rc
   gbos_icons_rc
   gbos_thermal_hal_select
@@ -2213,6 +2449,8 @@ fi
   gbos_ath11k_wifi_tuning
   gbos_mt7921_wifi_tuning
   gbos_apps_rc
+  gbos_system_flags_rc
+  gbos_gamebar_rc
 # Quiesce unbound FocalTech USB Fingerprint Bridge (2808:a658) which otherwise disconnects/resets every ~22s
 # when Android probes /dev/bus/usb without a driver (11 resets in boot-23). Opt-out: USB_FP_QUIESCE=0.
 gbos_usb_fp_quiesce() {
@@ -2235,6 +2473,7 @@ gbos_usb_fp_quiesce() {
   gbos_usb_fp_quiesce
   gbos_hwc_cleanup "${NEWROOT:-/new}/vendor/bin/hw/android.hardware.composer.hwc3-service.drm"
   gbos_login_on_monitor "${NEWROOT:-/new}/system_ext/priv-app/SystemUITitan/SystemUITitan.apk"
+  gbos_ntfs "${NEWROOT:-/new}/system/bin/vold"
   FPRC=
   if [ "${FINGERPRINT:-1}" != 0 ]; then
     if [ -x "$G/gbos_fp" ]; then
@@ -2435,6 +2674,10 @@ $GBOS_ICONS_RC
 
 $GBOS_APPS_RC
 
+$GBOS_FLAGS_RC
+
+$GBOS_GAMEBAR_RC
+
 # Gservices overrides for the SetupWizard's OTA step (BLOCK_OTA, see above): retried while GoogleServicesFramework starts.
 service gbos_gservices_ota /system/bin/sh -c "for t in 1 2 3 4 5 6 7 8 9 10 11 12; do date; content update --uri content://com.google.android.gsf.gservices/override --bind $GBOS_GSERVICES_OTA_BIND && echo ok && break; sleep 10; done > /postinstall/gbos/logs/boot-$N/gservices-ota.txt 2>&1"
     user root
@@ -2469,6 +2712,7 @@ on early-init
     restorecon_recursive /dev/bus
 $GBOS_HWC_RC
 $GBOS_LOGIN_RC
+$GBOS_NTFS_RC
     setprop sys.gbos_dri_fixed 1
 $GBOS_ROTATION_OVERRIDE_PROP
 on property:sys.gbos_dri_fixed=1
@@ -2484,6 +2728,7 @@ on boot
     setprop persist.zygote.zygote_next.start_on_boot false
     start gbos_nativezygote
 $GBOS_VIRTUAL_LID_START
+$GBOS_FLAGS_EARLY
 on property:sys.boot_completed=1
 $GBOS_DRM_DEBUG_STOP
 $GBOS_KVM_TRACE_STOP
@@ -2503,6 +2748,8 @@ $GBOS_TABLET_MODE_START
 $GBOS_SYSUPDATE_START
 $GBOS_ICONS_START
 $GBOS_APPS_START
+$GBOS_FLAGS_LATE
+$GBOS_GAMEBAR_START
     start gbos_gservices_ota
 $GBOS_PHONEHUB_START
 $GBOS_SENSOR_TRIAL_START
@@ -2726,6 +2973,7 @@ $FPRC
 
 $GBOS_ATH11K_PS_RC
 $GBOS_MT7921_WIFI_RC
+$GBOS_CPU_LIMITS_RC
 
 # Trusty security VM (KeyMint/Gatekeeper TEE) as a plain KVM VM: no pKVM on this laptop.
 # vendor/build.prop's protected_vm.supported=1 is hidden (see below), so the launcher falls back
@@ -2900,6 +3148,7 @@ esac
   [ "${TOUCHPAD_DEFAULTS:-1}" = 0 ] && echo "ro.gbos.touchpad_defaults=0"
   # Read by optimize.sh (gbos_device_power): DEVICE_POWER_SAVING=1 lets PCIe links, PCI and built-in USB sleep while idle.
   [ "${DEVICE_POWER_SAVING:-0}" = 1 ] && echo "ro.gbos.device_power_saving=1"
+  gbos_cpu_limits_props
   # Read by optimize.sh (gbos_appcast): HIDE_APPCAST=0 keeps App Cast entries; DISABLE_PHONEHUB=1 disables Phone Hub.
   [ "${HIDE_APPCAST:-1}" = 0 ] && echo "ro.gbos.hide_appcast=0"
   [ "${DISABLE_PHONEHUB:-0}" = 1 ] && echo "ro.gbos.disable_phonehub=1"

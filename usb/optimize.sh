@@ -3,6 +3,7 @@
 # Configured for PC hardware running gbOS86
 #   optimize.sh               gbos_optimize (gbos.rc), once after boot_completed
 #   optimize.sh cpu MODE      only gbos_cpu_power MODE (gbos.rc runs "cpu balanced" at boot_completed)
+#   optimize.sh cpu-limits [watch]  only gbos_cpu_limits (watch: event-driven via busybox uevent on power_supply)
 #   optimize.sh touchpad      only gbos_touchpad_defaults (gbos.rc, when user 10's storage is unlocked)
 #   optimize.sh device-power  only gbos_device_power (PCIe ASPM, PCI and built-in USB runtime PM)
 #   optimize.sh appcast       only gbos_appcast (hide App Cast entries while keeping Phone Hub notification tap)
@@ -54,6 +55,271 @@ $(cat "$_p/scaling_driver" 2>/dev/null) $(cat "$_p/scaling_governor" 2>/dev/null
     echo "gbos-cpu: $1: $_n cpufreq policies: ${_all:-none}" > "${KMSG:-/dev/kmsg}" 2>/dev/null
 }
 # --- end cpu power ---
+# --- cpu limits (tested by tools/test_power_limits.sh) ---
+# Per-power-source CPU limits and optional AMD ABM panel power saving.
+# Ported and adapted from Stark869/project-dessert-x86 (dessert_cpu_limits, dessert-pctool set_panels).
+#   ro.gbos.cpu_limits_battery / _ac = "MAX TURBO EPP" (each "auto" or explicit override)
+#     MAX    30|40|50|60|70|80|90 (% of pre-turbo-off cpuinfo_max_freq per policy)
+#     TURBO  off (Intel intel_pstate/no_turbo, AMD cpufreq/boost, or per-policy policy*/boost)
+#     EPP    performance|balance_performance|balance_power|power
+#   ro.gbos.panel_power_saving = 0/unset (off) | 1 (ABM level 3 on battery, 0 on AC) | 2|3|4 (explicit ABM level)
+# When all seven settings are unset/auto/0, nothing is read, written, or logged; gbos_amd_powertool stays 100% untouched.
+# Pure POSIX sh (Android mksh and BusyBox ash compatible). Does not touch platform_profile, display modes, HDR, 90 Hz, or DPM.
+# CPUFREQ=, CPUSYS=, PSUPPLY=, DRMSYS=, CPUSTATE=, BUSYBOX=, and KMSG= are only for tests.
+
+gbos_power_source() { # sets _gbos_src=ac|battery and _gbos_has_bat=0|1 (ignores peripheral Device batteries)
+    _gbos_has_bat=0
+    _gbos_ac=0
+    for _ps in "${PSUPPLY:-/sys/class/power_supply}"/*; do
+        [ -d "$_ps" ] || continue
+        [ "$(cat "$_ps/scope" 2>/dev/null)" = Device ] && continue
+        _pt=$(cat "$_ps/type" 2>/dev/null)
+        _po=$(cat "$_ps/online" 2>/dev/null)
+        case "$_pt:$_po" in
+            Battery:*) _gbos_has_bat=1 ;;
+            Mains:1|USB*:[12]) _gbos_ac=1 ;; # 2: USB-C PD programmable voltage
+        esac
+    done
+    if [ "$_gbos_ac" = 1 ] || [ "$_gbos_has_bat" = 0 ]; then
+        _gbos_src=ac
+    else
+        _gbos_src=battery
+    fi
+}
+
+gbos_on_ac() {
+    gbos_power_source
+    [ "$_gbos_src" = ac ]
+}
+
+gbos_cpu_put() { # FILE VALUE: write only when the current value differs
+    [ "$(cat "$1" 2>/dev/null)" = "$2" ] || echo "$2" > "$1"
+} 2>/dev/null
+
+gbos_cpu_limits_parse() { # validates "MAX TURBO EPP" into _max _turbo _pref
+    _max=auto; _turbo=auto; _pref=auto
+    [ -n "${1:-}" ] || return 0
+    set -- $1
+    case "${1:-auto}" in 30|40|50|60|70|80|90) _max=$1 ;; esac
+    case "${2:-auto}" in off) _turbo=off ;; esac
+    case "${3:-auto}" in performance|balance_performance|balance_power|power) _pref=$3 ;; esac
+}
+
+gbos_cpu_limits_active_epp() { # prints the active user EPP override for the current power source, or empty when auto
+    _cl_src=$(getprop sys.gbos.cpu_limits 2>/dev/null)
+    case "$_cl_src" in ac|battery) ;; *) return 0 ;; esac
+    _cl_raw=$(getprop "ro.gbos.cpu_limits_$_cl_src" 2>/dev/null)
+    [ -n "$_cl_raw" ] || return 0
+    gbos_cpu_limits_parse "$_cl_raw"
+    [ "$_pref" != auto ] && echo "$_pref"
+    return 0
+}
+
+gbos_panel_abm_target() { # prints target ABM level (0-4) for current source, or empty when disabled / no battery
+    _pcfg=$(getprop ro.gbos.panel_power_saving 2>/dev/null)
+    case "$_pcfg" in
+        1) _plvl=3 ;;
+        2|3|4) _plvl=$_pcfg ;;
+        *) return 0 ;;
+    esac
+    [ "${_gbos_has_bat:-0}" = 1 ] || return 0
+    if [ "${_gbos_src:-ac}" = battery ]; then echo "$_plvl"; else echo 0; fi
+}
+
+gbos_cpu_limits() { # [force]: apply limits for current power source; without force, no-op when source is unchanged
+    _force=${1:-}
+    gbos_power_source
+    _src=$_gbos_src
+    [ "$_force" != force ] && [ "$(getprop sys.gbos.cpu_limits 2>/dev/null)" = "$_src" ] && return 0
+
+    _lim_raw=$(getprop "ro.gbos.cpu_limits_$_src" 2>/dev/null)
+    gbos_cpu_limits_parse "$_lim_raw"
+    _panel_raw=$(getprop ro.gbos.panel_power_saving 2>/dev/null)
+    case "$_panel_raw" in 1|2|3|4) _panel=$_panel_raw ;; *) _panel=0 ;; esac
+
+    _cf=${CPUFREQ:-/sys/devices/system/cpu/cpufreq}
+    _cs=${CPUSYS:-/sys/devices/system/cpu}
+    _drm=${DRMSYS:-/sys/class/drm}
+    _st=${CPUSTATE:-/dev/.gbos-cpu}
+
+    # Fast no-op when all options are default/off and no prior override marker exists to undo.
+    _has_state=0
+    for _sf in "$_st/turbo" "$_st/panel" "$_st"/*.max "$_st"/*.epp "$_st"/*.gov "$_st"/*.turbo; do
+        [ -f "$_sf" ] && { _has_state=1; break; }
+    done
+    if [ "$_max" = auto ] && [ "$_turbo" = auto ] && [ "$_pref" = auto ] && [ "$_panel" = 0 ] && [ "$_has_state" = 0 ]; then
+        return 0
+    fi
+
+    mkdir -p "$_st" 2>/dev/null || return 0
+    _said=
+
+    # Capture each policy's max frequency before touching turbo/boost (disabling boost lowers reported cpuinfo_max_freq).
+    for _p in "$_cf"/policy*; do
+        [ -d "$_p" ] || continue
+        _k=$_st/${_p##*/}
+        if [ -f "$_p/cpuinfo_max_freq" ] && [ ! -s "$_k.top" ]; then
+            cat "$_p/cpuinfo_max_freq" > "$_k.top" 2>/dev/null
+        fi
+    done
+
+    # Turbo / boost: Intel intel_pstate/no_turbo, AMD global cpufreq/boost, or Linux 6.11+ per-policy policy*/boost.
+    _tf=$_cs/intel_pstate/no_turbo; _on=0; _off=1
+    [ -f "$_tf" ] || { _tf=$_cf/boost; _on=1; _off=0; }
+    if [ -f "$_tf" ]; then
+        if [ "$_turbo" = off ]; then
+            if [ "$(cat "$_tf" 2>/dev/null)" != "$_off" ]; then
+                : > "$_st/turbo"
+                gbos_cpu_put "$_tf" "$_off"
+            fi
+            [ "$(cat "$_tf" 2>/dev/null)" = "$_off" ] && _said="turbo off" || _said="turbo off refused"
+        elif [ -f "$_st/turbo" ]; then
+            gbos_cpu_put "$_tf" "$_on"
+            rm -f "$_st/turbo"
+            _said="turbo on again"
+        fi
+    else
+        _pp_boost=0; _pp_ok=0; _pp_fail=0; _pp_restored=0
+        for _p in "$_cf"/policy*; do
+            [ -f "$_p/boost" ] || continue
+            _pp_boost=1
+            _k=$_st/${_p##*/}
+            if [ "$_turbo" = off ]; then
+                if [ "$(cat "$_p/boost" 2>/dev/null)" != 0 ]; then
+                    : > "$_k.turbo"
+                    gbos_cpu_put "$_p/boost" 0
+                fi
+                if [ "$(cat "$_p/boost" 2>/dev/null)" = 0 ]; then _pp_ok=1; else _pp_fail=1; fi
+            elif [ -f "$_k.turbo" ]; then
+                gbos_cpu_put "$_p/boost" 1
+                rm -f "$_k.turbo"
+                _pp_restored=1
+            fi
+        done
+        if [ "$_pp_boost" = 0 ]; then
+            [ "$_turbo" = off ] && _said="turbo: no switch on this CPU"
+        elif [ "$_turbo" = off ]; then
+            [ "$_pp_fail" = 0 ] && [ "$_pp_ok" = 1 ] && _said="turbo off" || _said="turbo off refused"
+        elif [ "$_pp_restored" = 1 ]; then
+            _said="turbo on again"
+        fi
+    fi
+
+    _global_perf=$(getprop ro.gbos.cpu_performance 2>/dev/null)
+    _epp_refused=0
+    for _p in "$_cf"/policy*; do
+        [ -d "$_p" ] || continue
+        _k=$_st/${_p##*/}
+        if [ -f "$_p/scaling_max_freq" ]; then
+            _top=$(cat "$_k.top" 2>/dev/null)
+            case "$_top" in ''|*[!0-9]*) _top= ;; esac
+            if [ "$_max" != auto ] && [ -n "$_top" ]; then
+                _to=$((_top / 100 * _max))
+                _low=$(cat "$_p/cpuinfo_min_freq" 2>/dev/null)
+                case "$_low" in ''|*[!0-9]*) _low= ;; esac
+                [ -n "$_low" ] && [ "$_to" -lt "$_low" ] && _to=$_low
+                : > "$_k.max"
+                gbos_cpu_put "$_p/scaling_max_freq" "$_to"
+            elif [ -f "$_k.max" ] && [ -n "$_top" ]; then
+                gbos_cpu_put "$_p/scaling_max_freq" "$_top"
+                rm -f "$_k.max"
+            fi
+        fi
+
+        _e=$_p/energy_performance_preference
+        [ -f "$_e" ] || continue
+        if [ "$_pref" != auto ]; then
+            [ -f "$_k.epp" ] || cat "$_e" > "$_k.epp" 2>/dev/null
+            _gov=$(cat "$_p/scaling_governor" 2>/dev/null)
+            if [ "$_pref" != performance ] && [ "$_gov" = performance ]; then
+                if [ "$_global_perf" = 1 ]; then
+                    # Respect explicit global CPU_PERFORMANCE=1 instead of fighting governor=performance (EBUSY).
+                    _epp_refused=1
+                else
+                    [ -f "$_k.gov" ] || echo "$_gov" > "$_k.gov" 2>/dev/null
+                    [ -f "$_p/scaling_governor" ] && echo powersave > "$_p/scaling_governor" 2>/dev/null
+                    gbos_cpu_put "$_e" "$_pref"
+                fi
+            else
+                gbos_cpu_put "$_e" "$_pref"
+            fi
+        elif [ -f "$_k.epp" ]; then
+            _orig_epp=$(cat "$_k.epp" 2>/dev/null)
+            _orig_gov=
+            [ -f "$_k.gov" ] && _orig_gov=$(cat "$_k.gov" 2>/dev/null)
+            if [ "$_orig_gov" = performance ] && [ "$_orig_epp" = performance ]; then
+                [ -f "$_p/scaling_governor" ] && gbos_cpu_put "$_p/scaling_governor" performance
+                [ -n "$_orig_epp" ] && gbos_cpu_put "$_e" "$_orig_epp"
+            else
+                [ -n "$_orig_epp" ] && gbos_cpu_put "$_e" "$_orig_epp"
+                [ -n "$_orig_gov" ] && [ -f "$_p/scaling_governor" ] && gbos_cpu_put "$_p/scaling_governor" "$_orig_gov"
+            fi
+            rm -f "$_k.epp" "$_k.gov"
+        fi
+    done
+    [ "$_epp_refused" = 1 ] && _said="${_said:+$_said, }EPP refused (CPU_PERFORMANCE=1)"
+
+    # AMD amdgpu Adaptive Backlight Management (panel_power_savings, range 0-4) on eDP connectors only.
+    # Never alters display modes, HDR/BT.2020/ST.2084, refresh rate, or amdgpu DPM clocks.
+    _ptarget=$(gbos_panel_abm_target)
+    if [ -n "$_ptarget" ]; then
+        _pfound=0; _pfail=0
+        for _pf in "$_drm"/card*-eDP-*/amdgpu/panel_power_savings; do
+            [ -f "$_pf" ] || continue
+            _pfound=1
+            if [ "$(cat "$_pf" 2>/dev/null)" != "$_ptarget" ]; then
+                echo "$_ptarget" > "$_pf" 2>/dev/null || _pfail=1
+            fi
+        done
+        if [ "$_pfound" = 1 ]; then
+            if [ "$_ptarget" != 0 ]; then
+                : > "$_st/panel"
+            else
+                rm -f "$_st/panel"
+            fi
+            if [ "$_pfail" = 0 ]; then
+                _said="${_said:+$_said, }panel ABM $_ptarget"
+            else
+                _said="${_said:+$_said, }panel ABM $_ptarget FAILED"
+            fi
+        else
+            _said="${_said:+$_said, }panel ABM: no eDP sysfs"
+        fi
+    elif [ "$_panel" = 0 ] && [ -f "$_st/panel" ]; then
+        for _pf in "$_drm"/card*-eDP-*/amdgpu/panel_power_savings; do
+            [ -f "$_pf" ] || continue
+            gbos_cpu_put "$_pf" 0
+        done
+        rm -f "$_st/panel"
+        _said="${_said:+$_said, }panel ABM 0"
+    fi
+
+    setprop sys.gbos.cpu_limits "$_src" 2>/dev/null
+    _all=$(for _p in "$_cf"/policy*; do
+        [ -f "$_p/scaling_max_freq" ] && echo "$(cat "$_p/scaling_max_freq") kHz/$(cat "$_p/energy_performance_preference" 2>/dev/null || echo "no EPP")"
+    done | sort -u | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+    echo "gbos-cpu-limits: $_src: wanted max $_max, turbo $_turbo, EPP $_pref; now ${_all:-no cpufreq}${_said:+, $_said}" > "${KMSG:-/dev/kmsg}" 2>/dev/null
+}
+
+gbos_cpu_limits_epp() { # EPP: gbos_amd_powertool set an EPP; keep it as restore baseline and re-apply any active override
+    [ -d "${CPUSTATE:-/dev/.gbos-cpu}" ] || return 0
+    [ -n "$(getprop sys.gbos.cpu_limits 2>/dev/null)" ] || return 0
+    for _f in "${CPUSTATE:-/dev/.gbos-cpu}"/*.epp; do
+        [ -f "$_f" ] && echo "$1" > "$_f" 2>/dev/null
+    done
+    gbos_cpu_limits force
+}
+
+gbos_cpu_limits_watch() { # apply once now, then wait on kernel power_supply uevents (zero polling)
+    gbos_cpu_limits force
+    _bb="${BUSYBOX:-/postinstall/busybox}"
+    if [ -x "$_bb" ] && "$_bb" --list 2>/dev/null | grep -qx uevent; then
+        exec "$_bb" uevent /system/bin/sh -c '[ "$SUBSYSTEM" = power_supply ] && exec /system/bin/sh /postinstall/gbos/optimize.sh cpu-limits'
+    fi
+    echo "gbos-cpu-limits: busybox uevent unavailable; applied once (no watcher)" > "${KMSG:-/dev/kmsg}" 2>/dev/null
+    return 0
+}
+# --- end cpu limits ---
 # --- touchpad defaults (tested by tools/test_touchpad_defaults.sh) ---
 # Two touchpad settings Android leaves off are what laptop users expect: tap dragging (tap, then tap and hold to drag) and a
 # click in the bottom-right corner as a right click. Turned on for every user, only while the setting was never set ("null"),
@@ -292,6 +558,14 @@ gbos_amd_powertool() {
 
     _pt_set_epp() {
         _epp_val="$1"
+        # Preserve any active user CPU_EPP_* override while updating its restore baseline (zero forks when unset).
+        if [ -d "${CPUSTATE:-/dev/.gbos-cpu}" ] && [ -n "$(getprop sys.gbos.cpu_limits 2>/dev/null)" ]; then
+            for _pt_ef in "${CPUSTATE:-/dev/.gbos-cpu}"/*.epp; do
+                [ -f "$_pt_ef" ] && printf '%s\n' "$_epp_val" > "$_pt_ef" 2>/dev/null
+            done
+            _pt_lim_epp=$(gbos_cpu_limits_active_epp 2>/dev/null || true)
+            [ -n "$_pt_lim_epp" ] && _epp_val="$_pt_lim_epp"
+        fi
         for _p in "$_pt_cpufreq"/policy*; do
             [ -f "$_p/energy_performance_preference" ] || continue
             _cur_epp=""
@@ -361,6 +635,7 @@ gbos_amd_powertool() {
             _pt_lock || return 0
             _pt_next_seq
             gbos_cpu_power balanced
+            gbos_cpu_limits_epp balance_performance
             _pt_set_platform_profile balanced
             _pt_unlock
             ;;
@@ -515,6 +790,14 @@ if [ "$1" = cpu ]; then
     gbos_cpu_power "${2:-balanced}"
     exit 0
 fi
+if [ "$1" = cpu-limits ]; then
+    if [ "${2:-}" = watch ]; then
+        gbos_cpu_limits_watch
+    else
+        gbos_cpu_limits "${2:-}"
+    fi
+    exit 0
+fi
 if [ "$1" = device-power ]; then
     gbos_device_power
     exit 0
@@ -536,6 +819,7 @@ if [ "$(getprop ro.gbos.cpu_performance)" = 1 ]; then
 else
     gbos_cpu_power guard
 fi
+[ -n "$(getprop ro.gbos.cpu_limits_battery)$(getprop ro.gbos.cpu_limits_ac)$(getprop ro.gbos.panel_power_saving)" ] && gbos_cpu_limits
 [ "$(getprop ro.gbos.device_power_saving)" != 1 ] || gbos_device_power
 gbos_touchpad_defaults
 gbos_power_save

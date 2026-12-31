@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lets a monitor with sound (HDMI, DisplayPort, a dock) become the output when it is connected. Google's true makes
+     AudioService.onInitRoutingStrategyDefault() exclude HDMI for media until the user picks it by hand.
+     Ported from Stark869/project-dessert-x86. -->
+<resources>
+    <bool name="config_deprioritizeHdmiAudioDefault">false</bool>
+</resources>
