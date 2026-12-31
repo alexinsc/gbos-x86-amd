@@ -44,6 +44,11 @@ public class SettingsActivity extends Activity {
         contentCol.setOrientation(LinearLayout.VERTICAL);
         root.addView(contentCol);
 
+        TextView credit = M3.bodySmall(this, "gbOS86 Control • Based on gbOS86 Updater (linuxkid473) & Dessert Toolbox (Stark869)");
+        credit.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        credit.setPadding(0, M3.dp(this, 24), 0, 0);
+        root.addView(credit, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         setContentView(M3.screen(this, appBar, root, 720));
         show(first);
     }
@@ -109,7 +114,7 @@ public class SettingsActivity extends Activity {
         contentCol.addView(iconCard);
         addMarginBottom(iconCard, 16);
 
-        LinearLayout appCard = card("App access", "Where gbOS86 Toolbox appears");
+        LinearLayout appCard = card("App access", "Where gbOS86 Control appears");
         final boolean entry = Launcher.settingsEntry(this);
         final boolean[] quiet = {false};
         final Switch[] hideSw = new Switch[1];

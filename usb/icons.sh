@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Icon packs: gbOS86 Toolbox > Settings > General > Icon pack. Root, started by sysupdate.sh (the Toolbox's request) and by init
+# Icon packs: gbOS86 Control > Settings > General > Icon pack. Root, started by sysupdate.sh (the Control app's request) and by init
 # (service gbos_icons, "watch"). The work is done by icon-tool.jar (icon-tool/): "render" reads the pack without root, "apply" swaps.
 #   icons.sh set USER PACK      use this icon pack ("none": every app's own icon)
 #   icons.sh status USER        pack=PACKAGE or pack=none, and the last run's numbers

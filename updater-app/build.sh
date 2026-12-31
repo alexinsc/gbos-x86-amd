@@ -87,7 +87,7 @@ PY
 if [ $TESTKEY = 1 ]; then
   KS=$ROOT/build/updater-app-testkey.p12; PASS=gbos86-test
   [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass "$PASS" -alias updater -keyalg RSA -keysize 3072 \
-    -validity 10000 -dname "CN=gbOS86 Toolbox test key" >/dev/null
+    -validity 10000 -dname "CN=gbOS86 Control test key" >/dev/null
   SIGN="--ks $KS --ks-pass pass:$PASS"
 else
   KS=${GBOS86_APP_KEYSTORE:-$HOME/.config/gbos86/updater-app.p12}
@@ -98,7 +98,7 @@ else
   if [ ! -f "$KS" ]; then
     echo "== making the release signing key $KS (back it up somewhere safe)"
     keytool -genkeypair -keystore "$KS" -storetype PKCS12 ${GBOS86_APP_KEYSTORE_PASS:+-storepass "$GBOS86_APP_KEYSTORE_PASS"} \
-      -alias updater -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=gbOS86 Toolbox"
+      -alias updater -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=gbOS86 Control"
     chmod 600 "$KS"
   fi
   SIGN="--ks $KS${GBOS86_APP_KEYSTORE_PASS:+ --ks-pass env:GBOS86_APP_KEYSTORE_PASS}"

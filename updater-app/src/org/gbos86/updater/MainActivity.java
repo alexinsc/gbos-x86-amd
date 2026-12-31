@@ -35,7 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
- * gbOS86 Toolbox (Material 3 Edition — Dashboard + Updates).
+ * gbOS86 Control (Material 3 Edition — Dashboard + Updates).
  * Not a trust anchor: it never installs anything itself. It shows live laptop stats (AMD hwmon temps, CPU/RAM/ZRAM/disk,
  * speaker EQ, Play Store icon packs), finds updates (the signed feed on the project's GitHub releases), downloads them,
  * and asks the root service (sysupdate.sh request) to copy them into GBOSSYS's update.inbox.
@@ -83,7 +83,7 @@ public class MainActivity extends Activity {
         LinearLayout home = page(), root = page();
         int first = saved != null ? saved.getInt(PAGE, DASHBOARD) : pageFor(getIntent());
 
-        View appBar = M3.topAppBar(this, "gbOS86 Toolbox", 0, null, null,
+        View appBar = M3.topAppBar(this, "gbOS86 Control", 0, null, null,
                 M3.iconButton(this, R.drawable.ic_settings, "Settings", v -> startActivity(new Intent(this, SettingsActivity.class))));
 
         boolean wide = M3.wide(this);

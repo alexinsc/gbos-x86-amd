@@ -18,7 +18,7 @@ PM
 cat > "$T/bin/cmd" <<'CMD'
 #!/bin/sh
 echo "$*" >> "$T/cmd"
-case "$*" in *LAUNCHER*) cat "$T/icons";; *ACTION_LAUNCH_APP_CAST*) cat "$T/tap";; esac 2>/dev/null
+case "$*" in *LAUNCHER*) cat "$T/icons";; *SHOW_REMOTE_APPS_OVERLAY*) cat "$T/tb";; *ACTION_LAUNCH_APP_CAST*) cat "$T/tap";; esac 2>/dev/null
 CMD
 chmod +x "$T"/bin/*
 bad=0
@@ -44,6 +44,11 @@ start "the entry for a notification stays" "" "10:RemoteAppListActivity 10:Remot
 grep -q -- '--query-flags 512 --user 10 -a com.google.ambient.streaming.multidevicesync.appcast.ACTION_LAUNCH_APP_CAST -p com.google.ambient.streaming$' "$T/cmd" || { echo "FAIL not asked for it"; bad=1; }
 echo "$R.launcher.RemoteAppsLauncherActivity" > "$T/tap"
 start "but not one with an icon" "" "$CAST" 3
+: > "$T/icons"
+echo "$R.launcher.RemoteAppsLauncherActivity" > "$T/tb"
+start "nor the taskbar phone icon (SHOW_REMOTE_APPS_OVERLAY)" "" "$CAST" 3
+grep -q -- '--query-flags 512 --user 10 -a android.launcher.action.SHOW_REMOTE_APPS_OVERLAY -p com.google.ambient.streaming$' "$T/cmd" || { echo "FAIL not asked for taskbar overlay"; bad=1; }
+: > "$T/tb"
 echo "No activities found" > "$T/tap"
 start "nobody answers it: all three go" "" "$CAST" 3
 start "Phone Hub off: the app is off for both users" "disable_phonehub=1" "0:streaming $(echo "$CAST" | sed 's/$/ 10:streaming/')"

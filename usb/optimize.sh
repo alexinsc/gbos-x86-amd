@@ -143,8 +143,10 @@ gbos_appcast_entries() {   # enable|disable: the entries of App Cast
 gbos_appcast_tap() {   # prints that entry's name
     _pa_ask="query-activities --components --query-flags 512 --user 10"
     _pa_icons=$(cmd package $_pa_ask -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $PHONE_APP 2>/dev/null)
+    _pa_tb=$(cmd package $_pa_ask -a android.launcher.action.SHOW_REMOTE_APPS_OVERLAY -p $PHONE_APP 2>/dev/null)
     cmd package $_pa_ask -a $PHONE_APP.multidevicesync.appcast.ACTION_LAUNCH_APP_CAST -p $PHONE_APP 2>/dev/null | tr -d ' ' | grep "^$PHONE_APP/" | while read -r _pa_c; do
-        case "$_pa_icons" in *"$_pa_c"*) ;; *) echo "$_pa_c" | sed 's/.*multidevicesync[.]appcast[.]receiver[.]//' ;; esac
+        case "$_pa_icons
+$_pa_tb" in *"$_pa_c"*) ;; *) echo "$_pa_c" | sed 's/.*multidevicesync[.]appcast[.]receiver[.]//' ;; esac
     done
 }
 gbos_appcast() {

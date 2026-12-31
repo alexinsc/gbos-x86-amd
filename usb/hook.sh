@@ -1824,7 +1824,7 @@ on property:sys.gbos86.sysupdate=*
   fi
 }
 
-# Icon packs (gbOS86 Toolbox > Icon pack; usb/icons.sh, usb/icon-tool.jar). The Toolbox's root service applies a pack;
+# Icon packs (gbOS86 Control > Icon pack; usb/icons.sh, usb/icon-tool.jar). The Control app's root service applies a pack;
 # this service only watches for apps that are installed, updated or removed later. It ends at once when no pack is chosen.
 gbos_icons_rc() {
   GBOS_ICONS_RC=; GBOS_ICONS_START=
