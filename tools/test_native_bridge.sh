@@ -89,4 +89,42 @@ check "berberis17 populates arm64 libs" '[ "$(cat "$T/new/system/lib64/berberis/
 check "berberis17 writes expanded cpuinfo" '[ "$(grep -c "^processor" "$T/new/system/etc/berberis/cpuinfo.arm64.txt")" = 6 ]'
 check "berberis17 mounts /system/bin overlay" 'grep -q "mounted /system/bin overlay" "$T/log"'
 
+# LIBNB=1 stages libnb.so over Houdini, rewrites prop & init.houdini.rc
+unset G LIBNB
+mkdir -p "$T/g_nb" "$T/nb_tmp"
+printf 'LIBNB_ELF' > "$T/g_nb/libnb.so"
+NATIVE_BRIDGE=houdini; LIBNB=1; G="$T/g_nb"; LIBNB_TMP="$T/nb_tmp"
+mk GenuineIntel libhoudini.so "$both"
+mkdir -p "$T/new/system_ext/lib64" "$T/new/system/etc/init"
+printf 'on property:ro.dalvik.vm.native.bridge=libhoudini.so\n    start houdini\n' > "$T/new/system/etc/init/init.houdini.rc"
+gbos_native_bridge_apply "$T/new"
+check "LIBNB=1 stages libnb.so and sets prop" '[ "$(prop)" = libnb.so ] && [ "$(cat "$T/nb_tmp/libnb.so")" = LIBNB_ELF ] && grep -q "libnb.so .* staged" "$T/log"'
+check "LIBNB=1 rewrites init.houdini.rc trigger" 'grep -qx "on property:ro.dalvik.vm.native.bridge=libnb.so" "$T/new/system/etc/init/init.houdini.rc"'
+
+LIBNB=0; rm -rf "$T/nb_tmp"; mkdir -p "$T/nb_tmp"
+mk GenuineIntel libhoudini.so "$both"
+mkdir -p "$T/new/system_ext/lib64"
+gbos_native_bridge_apply "$T/new"
+check "LIBNB=0 keeps Houdini unpatched" '[ "$(prop)" = libhoudini.so ] && [ ! -e "$T/nb_tmp/libnb.so" ] && grep -q "libnb off" "$T/log"'
+
+# clean-room berberis_vdso.so preferred when berberis17 is not active
+unset LIBNB
+mkdir -p "$T/g_vdso"
+printf 'CLEANROOM_VDSO' > "$T/g_vdso/berberis_vdso.so"
+G="$T/g_vdso"; NATIVE_BRIDGE=ndk
+mk AuthenticAMD libhoudini.so "$both"
+mkdir -p "$T/new/system/lib64/berberis/arm64" "$T/new/system/etc/init"
+printf 'OLD_VDSO' > "$T/new/system/lib64/berberis/arm64/libnative_bridge_vdso.so"
+printf 'on init\n    mount none /system/lib64/berberis/arm64 /system/lib64/arm64 bind\n' > "$T/new/system/etc/init/berberis_arm_or_arm64.rc"
+gbos_native_bridge_apply "$T/new"
+check "berberis_vdso.so bound cleanly" '[ "$(cat "$T/new/system/lib64/berberis/arm64/libnative_bridge_vdso.so")" = CLEANROOM_VDSO ] && grep -q "clean-room berberis_vdso.so" "$T/log"'
+check "berberis_arm_or_arm64.rc re-binds vdso after dir bind" 'grep -qx "    mount none /system/lib64/berberis/arm64/libnative_bridge_vdso.so /system/lib64/arm64/libnative_bridge_vdso.so bind" "$T/new/system/etc/init/berberis_arm_or_arm64.rc"'
+
+# skips clean-room vdso if target already contains native_bridge_jni_trampolines
+mk AuthenticAMD libhoudini.so "$both"
+mkdir -p "$T/new/system/lib64/berberis/arm64"
+printf 'HAS native_bridge_jni_trampolines' > "$T/new/system/lib64/berberis/arm64/libnative_bridge_vdso.so"
+gbos_native_bridge_apply "$T/new"
+check "berberis_vdso.so skipped when target has trampolines" 'grep -q "native_bridge_jni_trampolines" "$T/new/system/lib64/berberis/arm64/libnative_bridge_vdso.so" && grep -q "already has native_bridge_jni_trampolines" "$T/log"'
+
 [ "$fails" = 0 ] && echo NATIVE_BRIDGE_TEST_PASS || { echo "$fails check(s) failed"; exit 1; }

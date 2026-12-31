@@ -253,7 +253,6 @@ gbos_max_map_count
 # Skips when hwc3-service.drm.hdr is already bound (HDR_DISPLAY=1 or AMD_HW_OVERLAYS=1).
 # Uses its own 4 MiB tmpfs so the bind-mounted path never turns "(deleted)" when /tmp is cleaned.
 gbos_hwc_cleanup() {
-  GBOS_HWC_RC=
   _htgt=${1:-${NEWROOT:-/new}/vendor/bin/hw/android.hardware.composer.hwc3-service.drm}
   _hp=$G/patched/hwc-cleanup.patch
   _hd=${GBOS_HWC_TMP:-/tmp}/gbos_hwc
@@ -268,6 +267,7 @@ gbos_hwc_cleanup() {
     log "hook: hwc cleanup: skipped (hwc3-service.drm.hdr already bound)"
     return 0
   fi
+  GBOS_HWC_RC=
   if [ ! -f "$_hp" ] || [ ! -f "$_htgt" ]; then
     log "hook: hwc cleanup: skipped (missing $_hp or $_htgt)"
     return 0
@@ -1070,27 +1070,70 @@ gbos_gpu_enable() {
   GBOS_HWC3_HDR_ACTIVE=0
   GBOS_AMD_OVERLAYS_ACTIVE=0
   if [ "${GPU_VK:-}" = radv ] && { [ "${HDR_DISPLAY:-0}" = 1 ] || [ "${AMD_HW_OVERLAYS:-0}" = 1 ]; }; then
-    if gbos_gpu_bind "HWC3 HDR + overlay guards (hwc3-service.drm.hdr)" hwc3-service.drm.hdr $V/bin/hw/android.hardware.composer.hwc3-service.drm "$GBOS_HWC3_SHA"; then
-      # Bind-mounted binary from the stick inherits vfat SELinux label, which has no
-      # init->hal_graphics_composer_default domain transition; init refuses to start
-      # vendor.hwcomposer-3 without an explicit seclabel (even in permissive mode).
-      _hwcrc=$V/etc/init/hwc3-drm.rc
-      _hwcrc_ok=1
-      if [ -f "$_hwcrc" ]; then
-        { cat "$_hwcrc"; printf '    seclabel u:r:hal_graphics_composer_default:s0\n'; } > "${GBOS_TMP:-/tmp}/hwc3-drm.rc"
-        chmod 0644 "${GBOS_TMP:-/tmp}/hwc3-drm.rc"
-        if mount --bind "${GBOS_TMP:-/tmp}/hwc3-drm.rc" "$_hwcrc"; then
-          log "hook: software rendering: hwc3-drm.rc overridden (seclabel u:r:hal_graphics_composer_default:s0)"
+    _hdr_tgt=$V/bin/hw/android.hardware.composer.hwc3-service.drm
+    _hdr_ok=0
+    if [ -f "$G/patched/hwc3-hdr.patch" ] && [ -f "$_hdr_tgt" ]; then
+      _hdr_p=$G/patched/hwc3-hdr.patch
+      _hdr_d=${GBOS_HWC_HDR_TMP:-/tmp}/gbos_hwc_hdr
+      _hdr_t=$_hdr_d/service
+      _hdr_orig=$(awk '$1=="orig"{print $2; exit}' "$_hdr_p")
+      _hdr_new=$(awk '$1=="new"{print $2; exit}' "$_hdr_p")
+      _hdr_have=$(sha256sum "$_hdr_tgt" 2>/dev/null | cut -d' ' -f1)
+      if [ -n "$_hdr_orig" ] && [ -n "$_hdr_new" ] && [ "$_hdr_have" = "$_hdr_orig" ] && [ "$_hdr_orig" = "$GBOS_HWC3_SHA" ]; then
+        if mkdir -p "$_hdr_d" && mount -t tmpfs -o size=4m,mode=0755 tmpfs "$_hdr_d"; then
+          if cp "$_hdr_tgt" "$_hdr_t" && chmod 0755 "$_hdr_t"; then
+            _hdr_pok=1
+            while read -r _hk _ho _hb _hrest; do
+              [ "$_hk" = at ] || continue
+              case "$_ho" in ''|*[!0-9]*) _hdr_pok=0; break;; esac
+              [ -n "$_hb" ] || { _hdr_pok=0; break; }
+              printf "$_hb" | dd of="$_hdr_t" bs=1 seek="$_ho" conv=notrunc 2>/dev/null || { _hdr_pok=0; break; }
+            done < "$_hdr_p"
+            _hdr_got=$(sha256sum "$_hdr_t" 2>/dev/null | cut -d' ' -f1)
+            if [ "$_hdr_pok" = 1 ] && [ "$_hdr_got" = "$_hdr_new" ] && mount --bind "$_hdr_t" "$_hdr_tgt"; then
+              umount "$_hdr_d" 2>/dev/null || true
+              GBOS_HWC_RC="    restorecon /vendor/bin/hw/android.hardware.composer.hwc3-service.drm"
+              _hdr_ok=1
+              log "hook: software rendering: patched HWC3 HDR + overlay guards via hwc3-hdr.patch (sha256 $_hdr_new)"
+            else
+              umount "$_hdr_d" 2>/dev/null || true
+              log "hook: software rendering: hwc3-hdr.patch apply/verify/bind FAILED (got ${_hdr_got:-missing}, expected $_hdr_new)"
+            fi
+          else
+            umount "$_hdr_d" 2>/dev/null || true
+            log "hook: software rendering: hwc3-hdr.patch copy to $_hdr_t FAILED"
+          fi
         else
-          log "hook: software rendering: hwc3-drm.rc bind FAILED (unmounting patched HWC3 so stock composer starts)"
-          umount "$V/bin/hw/android.hardware.composer.hwc3-service.drm" 2>/dev/null || true
-          _hwcrc_ok=0
+          log "hook: software rendering: hwc3-hdr.patch tmpfs mount FAILED on $_hdr_d"
+        fi
+      else
+        log "hook: software rendering: hwc3-hdr.patch skipped (orig=${_hdr_orig:-missing}, have=${_hdr_have:-missing})"
+      fi
+    elif [ -f "$G/patched/hwc3-service.drm.hdr" ]; then
+      if gbos_gpu_bind "HWC3 HDR + overlay guards (hwc3-service.drm.hdr)" hwc3-service.drm.hdr "$_hdr_tgt" "$GBOS_HWC3_SHA"; then
+        # Bind-mounted binary from the stick inherits vfat SELinux label, which has no
+        # init->hal_graphics_composer_default domain transition; init refuses to start
+        # vendor.hwcomposer-3 without an explicit seclabel (even in permissive mode).
+        _hwcrc=$V/etc/init/hwc3-drm.rc
+        _hdr_ok=1
+        if [ -f "$_hwcrc" ]; then
+          { cat "$_hwcrc"; printf '    seclabel u:r:hal_graphics_composer_default:s0\n'; } > "${GBOS_TMP:-/tmp}/hwc3-drm.rc"
+          chmod 0644 "${GBOS_TMP:-/tmp}/hwc3-drm.rc"
+          if mount --bind "${GBOS_TMP:-/tmp}/hwc3-drm.rc" "$_hwcrc"; then
+            log "hook: software rendering: hwc3-drm.rc overridden (seclabel u:r:hal_graphics_composer_default:s0)"
+          else
+            log "hook: software rendering: hwc3-drm.rc bind FAILED (unmounting patched HWC3 so stock composer starts)"
+            umount "$_hdr_tgt" 2>/dev/null || true
+            _hdr_ok=0
+          fi
         fi
       fi
-      if [ "$_hwcrc_ok" = 1 ]; then
-        [ "${HDR_DISPLAY:-0}" = 1 ] && GBOS_HWC3_HDR_ACTIVE=1
-        [ "${AMD_HW_OVERLAYS:-0}" = 1 ] && GBOS_AMD_OVERLAYS_ACTIVE=1
-      fi
+    else
+      log "hook: software rendering: HWC3 HDR requested but neither hwc3-hdr.patch nor hwc3-service.drm.hdr is present"
+    fi
+    if [ "$_hdr_ok" = 1 ]; then
+      [ "${HDR_DISPLAY:-0}" = 1 ] && GBOS_HWC3_HDR_ACTIVE=1
+      [ "${AMD_HW_OVERLAYS:-0}" = 1 ] && GBOS_AMD_OVERLAYS_ACTIVE=1
     fi
   fi
   GBOS_AMD_VAAPI_ACTIVE=0
@@ -3087,13 +3130,91 @@ gbos_berberis17_cpuinfo() {
   IFS=$_ci_old_ifs
   [ "$_ci_first" = 0 ]
 }
+# Stage libnb.so (SGNight/libnb wrapper patching Houdini 17.0.0_z.39885.g in memory) via a /dev tmpfs
+# overlay on /system_ext/lib64. Returns 0 when staged so gbos_native_bridge_apply switches the prop to libnb.so.
+gbos_libnb_stage() {
+  [ "${LIBNB:-1}" = 0 ] && { log "hook: native bridge: libnb off (LIBNB=0 in gbos.cfg), Houdini runs unpatched"; return 1; }
+  [ -n "${G:-}" ] && [ -s "$G/libnb.so" ] || { log "hook: native bridge: libnb.so missing, Houdini runs unpatched"; return 1; }
+  [ -d "$1/system_ext/lib64" ] || { log "hook: native bridge: no /system_ext/lib64 for libnb.so, Houdini runs unpatched"; return 1; }
+  _ln_tmp=${LIBNB_TMP:-/dev/.gbos-libnb}
+  if ! { mkdir -p "$_ln_tmp" && mount -t tmpfs -o size=4m,mode=0755 tmpfs "$_ln_tmp"; }; then
+    log "hook: native bridge: cannot make $_ln_tmp, Houdini runs unpatched"; return 1
+  fi
+  if ! { cp "$G/libnb.so" "$_ln_tmp/libnb.so" && chmod 0644 "$_ln_tmp/libnb.so" &&
+         mount -t overlay overlay -o "lowerdir=$_ln_tmp:$1/system_ext/lib64" "$1/system_ext/lib64"; }; then
+    umount "$_ln_tmp" 2>/dev/null || true
+    log "hook: native bridge: libnb overlay on /system_ext/lib64 failed, Houdini runs unpatched"
+    return 1
+  fi
+  # Update init.houdini.rc trigger so arm64 executables still register under ro.dalvik.vm.native.bridge=libnb.so.
+  _ln_rc=$1/system/etc/init/init.houdini.rc
+  if [ -f "$_ln_rc" ] && grep -q '^on property:ro\.dalvik\.vm\.native\.bridge=libhoudini\.so$' "$_ln_rc"; then
+    if sed 's/^on property:ro\.dalvik\.vm\.native\.bridge=libhoudini\.so$/on property:ro.dalvik.vm.native.bridge=libnb.so/' "$_ln_rc" > "$_ln_tmp/init.houdini.rc" \
+       && chmod 0644 "$_ln_tmp/init.houdini.rc"; then
+      if cat "$_ln_tmp/init.houdini.rc" > "$_ln_rc" 2>/dev/null; then
+        rm -f "$_ln_tmp/init.houdini.rc"
+      else
+        mount --bind "$_ln_tmp/init.houdini.rc" "$_ln_rc" \
+          || log "hook: native bridge: init.houdini.rc not writable and bind failed"
+      fi
+    fi
+  fi
+  log "hook: native bridge: libnb.so $(sha256sum "$G/libnb.so" | cut -c1-12) staged in /system_ext/lib64"
+  return 0
+}
+# Bind Berberis VDSO trampoline (+native_bridge_jni_trampolines). Prefers clean-room $G/berberis_vdso.so
+# (zero Google bytes); falls back to $G/patched/libnative_bridge_vdso.so only when absent.
+gbos_berberis_vdso() {
+  _nb_vdso="$1/system/lib64/berberis/arm64/libnative_bridge_vdso.so"
+  [ -n "${G:-}" ] && [ -f "$_nb_vdso" ] || return 0
+  _nb_src=
+  _nb_label=
+  if [ -s "$G/berberis_vdso.so" ]; then
+    if grep -qF native_bridge_jni_trampolines "$_nb_vdso" 2>/dev/null; then
+      log "hook: native bridge: target libnative_bridge_vdso.so already has native_bridge_jni_trampolines"
+      return 0
+    fi
+    _nb_src="$G/berberis_vdso.so"
+    _nb_label="clean-room berberis_vdso.so"
+  elif [ -f "$G/patched/libnative_bridge_vdso.so" ]; then
+    _nb_vdso_want=1f6b995d02b4123e52d10a963ad657526f08b28aa03c206e5329287dabcc316c
+    _nb_vdso_have=$(sha256sum "$_nb_vdso" 2>/dev/null | cut -d' ' -f1)
+    if [ "$_nb_vdso_have" != "$_nb_vdso_want" ]; then
+      log "hook: native bridge: libnative_bridge_vdso.so NOT patched (original is ${_nb_vdso_have:-missing}, expected $_nb_vdso_want)"
+      return 1
+    fi
+    _nb_src="$G/patched/libnative_bridge_vdso.so"
+    _nb_label="patched libnative_bridge_vdso.so (fallback)"
+  else
+    return 0
+  fi
+  if mount --bind "$_nb_src" "$_nb_vdso"; then
+    log "hook: native bridge: bound $_nb_label (+native_bridge_jni_trampolines)"
+    # Non-recursive bind in berberis_arm_or_arm64.rc won't propagate the child file bind-mount
+    # onto /system/lib64/arm64/, so re-bind the vdso immediately after the dir bind.
+    _nb_rc="$1/system/etc/init/berberis_arm_or_arm64.rc"
+    if [ -f "$_nb_rc" ] && ! grep -q 'libnative_bridge_vdso\.so' "$_nb_rc" && \
+       grep -qx '    mount none /system/lib64/berberis/arm64 /system/lib64/arm64 bind' "$_nb_rc"; then
+      awk '{ print } $0 == "    mount none /system/lib64/berberis/arm64 /system/lib64/arm64 bind" { print "    mount none /system/lib64/berberis/arm64/libnative_bridge_vdso.so /system/lib64/arm64/libnative_bridge_vdso.so bind" }' "$_nb_rc" > "${TMPDIR:-/tmp}/berberis_arm_or_arm64.rc" \
+        && chmod 0644 "${TMPDIR:-/tmp}/berberis_arm_or_arm64.rc" \
+        && mount --bind "${TMPDIR:-/tmp}/berberis_arm_or_arm64.rc" "$_nb_rc" \
+        && log "hook: native bridge: queued libnative_bridge_vdso.so re-bind in berberis_arm_or_arm64.rc" \
+        || log "hook: native bridge: FAILED to queue libnative_bridge_vdso.so re-bind in berberis_arm_or_arm64.rc"
+    fi
+  else
+    log "hook: native bridge: $_nb_label bind FAILED"
+    return 1
+  fi
+  return 0
+}
 # $1 = root of the mounted Android partitions (/new). Rewrites ro.dalvik.vm.native.bridge in the prop files that name the
-# other bridge (bind-mounted copies; the erofs images are untouched) and, when ndk is active with gbos/berberis17.tar.gz,
-# overlays the matching Android 17 emulator Berberis stack onto /new/system.
+# other bridge (bind-mounted copies; the erofs images are untouched), stages libnb.so over Houdini when enabled, and when ndk
+# is active overlays berberis17.tar.gz or binds clean-room berberis_vdso.so (+fallback).
 gbos_native_bridge_apply() {
   _nb_want=$(gbos_native_bridge_pick)
   case "$_nb_want" in ndk) _nb_lib=libndk_translation.so; _nb_old=libhoudini.so;; *) _nb_lib=libhoudini.so; _nb_old=libndk_translation.so;; esac
   _nb_b17=0
+  _nb_libnb=0
   _nb_bdir="${TMPDIR:-/tmp}/berberis17"
   if [ "$_nb_want" = ndk ] && [ -n "${G:-}" ] && [ -f "$G/berberis17.tar.gz" ]; then
     if mkdir -p "$_nb_bdir" && mount -t tmpfs -o mode=0755 tmpfs "$_nb_bdir"; then
@@ -3112,9 +3233,26 @@ gbos_native_bridge_apply() {
     log "hook: native bridge: $_nb_lib not in this image, left as it is (NATIVE_BRIDGE=${NATIVE_BRIDGE:-auto})"
     return 1
   fi
+  if [ "$_nb_want" = houdini ] && gbos_libnb_stage "$1"; then
+    _nb_libnb=1
+    _nb_lib=libnb.so
+  fi
   _nb_i=0
   for _nb_f in "$1/system/build.prop" "$1/system/etc/prop.default" "$1/system_ext/etc/build.prop" "$1/product/etc/build.prop" "$1/vendor/default.prop" "$1/vendor/build.prop" "$1/odm/etc/build.prop"; do
-    [ -f "$_nb_f" ] && grep -q "^ro\.dalvik\.vm\.native\.bridge=$_nb_old\$" "$_nb_f" 2>/dev/null || continue
+    [ -f "$_nb_f" ] || continue
+    if [ "$_nb_libnb" = 1 ]; then
+      grep -qE '^ro\.dalvik\.vm\.native\.bridge=(libhoudini\.so|libndk_translation\.so)$' "$_nb_f" 2>/dev/null || continue
+      _nb_i=$((_nb_i + 1))
+      _nb_pf="${TMPDIR:-/tmp}/nb_prop_${_nb_i}.prop"
+      sed -e "s/^ro\.dalvik\.vm\.native\.bridge=libhoudini\.so\$/ro.dalvik.vm.native.bridge=libnb.so/" \
+          -e "s/^ro\.dalvik\.vm\.native\.bridge=libndk_translation\.so\$/ro.dalvik.vm.native.bridge=libnb.so/" \
+          "$_nb_f" > "$_nb_pf" \
+        && chmod 0644 "$_nb_pf" \
+        && mount --bind "$_nb_pf" "$_nb_f" \
+        && log "hook: native bridge: switched to $_nb_lib in ${_nb_f#$1} (NATIVE_BRIDGE=${NATIVE_BRIDGE:-auto})"
+      continue
+    fi
+    grep -q "^ro\.dalvik\.vm\.native\.bridge=$_nb_old\$" "$_nb_f" 2>/dev/null || continue
     _nb_i=$((_nb_i + 1))
     _nb_pf="${TMPDIR:-/tmp}/nb_prop_${_nb_i}.prop"
     if [ "$_nb_b17" = 1 ] && [ "$_nb_f" = "$1/system/build.prop" ]; then
@@ -3189,33 +3327,8 @@ gbos_native_bridge_apply() {
         log "hook: native bridge: berberis17 FAILED generating/binding cpuinfo.arm64.txt"
       fi
     fi
-  elif [ "$_nb_want" = ndk ] && [ -n "${G:-}" ] && [ -f "$G/patched/libnative_bridge_vdso.so" ] && [ -f "$1/system/lib64/berberis/arm64/libnative_bridge_vdso.so" ]; then
-    # Build 17068098 ships libnative_bridge_vdso.so without native_bridge_jni_trampolines, causing
-    # Berberis to abort in VdsoJniTrampolines (e.g. Settings search crash loop). Bind patched copy
-    # before init runs berberis_arm_or_arm64.rc.
-    _nb_vdso="$1/system/lib64/berberis/arm64/libnative_bridge_vdso.so"
-    _nb_vdso_want=1f6b995d02b4123e52d10a963ad657526f08b28aa03c206e5329287dabcc316c
-    _nb_vdso_have=$(sha256sum "$_nb_vdso" 2>/dev/null | cut -d' ' -f1)
-    if [ "$_nb_vdso_have" = "$_nb_vdso_want" ]; then
-      if mount --bind "$G/patched/libnative_bridge_vdso.so" "$_nb_vdso"; then
-        log "hook: native bridge: patched libnative_bridge_vdso.so (+native_bridge_jni_trampolines)"
-        # Non-recursive bind in berberis_arm_or_arm64.rc won't propagate the child file bind-mount
-        # onto /system/lib64/arm64/, so re-bind the patched vdso immediately after the dir bind.
-        _nb_rc="$1/system/etc/init/berberis_arm_or_arm64.rc"
-        if [ -f "$_nb_rc" ] && ! grep -q 'libnative_bridge_vdso\.so' "$_nb_rc" && \
-           grep -qx '    mount none /system/lib64/berberis/arm64 /system/lib64/arm64 bind' "$_nb_rc"; then
-          awk '{ print } $0 == "    mount none /system/lib64/berberis/arm64 /system/lib64/arm64 bind" { print "    mount none /system/lib64/berberis/arm64/libnative_bridge_vdso.so /system/lib64/arm64/libnative_bridge_vdso.so bind" }' "$_nb_rc" > "${TMPDIR:-/tmp}/berberis_arm_or_arm64.rc" \
-            && chmod 0644 "${TMPDIR:-/tmp}/berberis_arm_or_arm64.rc" \
-            && mount --bind "${TMPDIR:-/tmp}/berberis_arm_or_arm64.rc" "$_nb_rc" \
-            && log "hook: native bridge: queued libnative_bridge_vdso.so re-bind in berberis_arm_or_arm64.rc" \
-            || log "hook: native bridge: FAILED to queue libnative_bridge_vdso.so re-bind in berberis_arm_or_arm64.rc"
-        fi
-      else
-        log "hook: native bridge: patched libnative_bridge_vdso.so bind FAILED"
-      fi
-    else
-      log "hook: native bridge: libnative_bridge_vdso.so NOT patched (original is ${_nb_vdso_have:-missing}, expected $_nb_vdso_want)"
-    fi
+  elif [ "$_nb_want" = ndk ]; then
+    gbos_berberis_vdso "$1"
   fi
   return 0
 }
@@ -3376,13 +3489,49 @@ sed 's/^    start trusty_security_vm_launcher$/    # gbos: plain launcher disabl
 gbos_bind_patches
 gbos_isa_hot_patches() {
   [ "${ISA_HOT_PATCHES:-0}" = 1 ] || return 0
-  _ih_src=$G/patched/libhwui.so
   _ih_dst=${NEWROOT:-/new}/system/lib64/libhwui.so
   _ih_want=89bc7e7aab59792b932ca7e2564d1ddca40141335c0105327b259225a47765a7
-  if [ -f "$_ih_src" ] && [ -f "$_ih_dst" ]; then
+  [ -f "$_ih_dst" ] || return 0
+  if [ -f "$G/patched/libhwui.patch" ]; then
+    _ih_p=$G/patched/libhwui.patch
+    _ih_d=${GBOS_HWUI_TMP:-/dev/.gbos-hwui}
+    _ih_out=$_ih_d/libhwui.so
+    _ih_orig=$(awk '$1=="orig"{print $2; exit}' "$_ih_p")
+    _ih_new=$(awk '$1=="new"{print $2; exit}' "$_ih_p")
+    _ih_have=$(sha256sum "$_ih_dst" 2>/dev/null | cut -d' ' -f1)
+    if [ -z "$_ih_orig" ] || [ -z "$_ih_new" ] || [ "$_ih_have" != "$_ih_orig" ] || [ "$_ih_orig" != "$_ih_want" ]; then
+      log "hook: isa_hot: $_ih_dst left alone (sha256 ${_ih_have:-missing})"
+      return 0
+    fi
+    if ! { mkdir -p "$_ih_d" && mount -t tmpfs -o size=20m,mode=0755 tmpfs "$_ih_d"; }; then
+      log "hook: isa_hot: tmpfs mount FAILED on $_ih_d"
+      return 1
+    fi
+    if ! cp "$_ih_dst" "$_ih_out" || ! chmod 0644 "$_ih_out"; then
+      umount "$_ih_d" 2>/dev/null || true
+      log "hook: isa_hot: copy to $_ih_out FAILED"
+      return 1
+    fi
+    _ih_ok=1
+    while read -r _ik _io _ib _irest; do
+      [ "$_ik" = at ] || continue
+      case "$_io" in ''|*[!0-9]*) _ih_ok=0; break;; esac
+      [ -n "$_ib" ] || { _ih_ok=0; break; }
+      printf "$_ib" | dd of="$_ih_out" bs=1 seek="$_io" conv=notrunc 2>/dev/null || { _ih_ok=0; break; }
+    done < "$_ih_p"
+    _ih_got=$(sha256sum "$_ih_out" 2>/dev/null | cut -d' ' -f1)
+    if [ "$_ih_ok" = 1 ] && [ "$_ih_got" = "$_ih_new" ] && mount --bind "$_ih_out" "$_ih_dst"; then
+      umount "$_ih_d" 2>/dev/null || true
+      log "hook: isa_hot: patched $_ih_dst via libhwui.patch (sha256 $_ih_new)"
+    else
+      umount "$_ih_d" 2>/dev/null || true
+      log "hook: isa_hot: libhwui.patch apply/verify/bind FAILED (got ${_ih_got:-missing}, expected $_ih_new)"
+      return 1
+    fi
+  elif [ -f "$G/patched/libhwui.so" ]; then
     _ih_have=$(sha256sum "$_ih_dst" | cut -d' ' -f1)
     if [ "$_ih_have" = "$_ih_want" ]; then
-      mount --bind "$_ih_src" "$_ih_dst" && log "hook: isa_hot: patched $_ih_dst (libhwui.so)" || log "hook: isa_hot: bind FAILED $_ih_dst"
+      mount --bind "$G/patched/libhwui.so" "$_ih_dst" && log "hook: isa_hot: patched $_ih_dst (libhwui.so fallback)" || log "hook: isa_hot: bind FAILED $_ih_dst"
     else
       log "hook: isa_hot: $_ih_dst left alone (sha256 $_ih_have)"
     fi
@@ -3832,4 +3981,10 @@ if [ "${KVM_TRACE:-0}" = 1 ]; then
   fi
 else
   log "hook: KVM tracing disabled (KVM_TRACE=0)"
+fi
+
+# Opt-in SELinux enforcing (SELINUX_ENFORCE=1 in gbos.cfg; fails closed to permissive when kernel switch param, .cil, or cert is absent).
+if [ -f "$G/selinux_enforce.sh" ]; then
+  . "$G/selinux_enforce.sh"
+  gbos_selinux_enforce /new || true
 fi

@@ -11,7 +11,10 @@ rendering paths that the allocator cannot satisfy.
 Android HWUI (ro.hwui.use_vulkan=true) asserts queueProps[i].queueFamilyProperties.queueCount >= 2 on the graphics queue family.
 On Android, expose queueCount = 2 for RADV_QUEUE_GENERAL, give virtual graphics queues (idx > 0) their own radeon_winsys_ctx
 (avoiding queue_syncobj/last_submission/fence_bo races on shared device->hw_ctx[priority]), and modulo-map the hardware ring index
-via radv_queue_hw_index() so 1-GFX-ring GPUs (e.g. Cezanne/Renoir) always submit to ring 0 instead of kernel -EINVAL."""
+via radv_queue_hw_index() so 1-GFX-ring GPUs (e.g. Cezanne/Renoir) always submit to ring 0 instead of kernel -EINVAL.
+
+Upstream Mesa caps RADV's apiVersion to Vulkan 1.1 under ANDROID_STRICT. Disable both ANDROID_STRICT guards so RADV exposes Vulkan 1.3+
+(1.4 on GFX8+) as needed by the Android Camera HAL."""
 import sys
 
 P = 'src/amd/vulkan/radv_android.c'
@@ -56,6 +59,17 @@ QCOUNT_NEW = '''         *pQueueFamilyProperties[idx] = (VkQueueFamilyProperties
             .timestampValidBits = 64,
             .minImageTransferGranularity = (VkExtent3D){1, 1, 1},
          };'''
+
+VKVER_OLD = '''#ifdef ANDROID_STRICT
+      .apiVersion'''
+VKVER_NEW = '''#if 0 /* gbos-x86-amd: lift Vulkan 1.1 cap to 1.3+ for Camera HAL */
+      .apiVersion'''
+
+INST_H_P = 'src/amd/vulkan/radv_instance.h'
+RADV_API_OLD = '''#ifdef ANDROID_STRICT
+#define RADV_API_VERSION '''
+RADV_API_NEW = '''#if 0 /* gbos-x86-amd */
+#define RADV_API_VERSION '''
 
 QH_P = 'src/amd/vulkan/radv_queue.h'
 QH_STRUCT_OLD = '''struct radv_queue {
@@ -363,6 +377,8 @@ if DRIVER == 'amd':
     patch_once(P, OLD, NEW)
     patch_once(TMZ_P, TMZ_OLD, TMZ_NEW, TMZ_PREVIOUS)
     patch_once(TMZ_P, QCOUNT_OLD, QCOUNT_NEW)
+    patch_once(TMZ_P, VKVER_OLD, VKVER_NEW)
+    patch_once(INST_H_P, RADV_API_OLD, RADV_API_NEW)
     patch_once(QH_P, QH_STRUCT_OLD, QH_STRUCT_NEW)
     patch_once(QH_P, QH_DECL_OLD, QH_DECL_NEW)
     patch_once(QC_P, QC_EMPTY_OLD, QC_EMPTY_NEW)

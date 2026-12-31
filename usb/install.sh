@@ -147,6 +147,10 @@ FILES="super.img super.layout hook.sh stick_fat.sh optimize.sh aidiag.sh native_
 [ -f "$G/gbos_thermal_hal" ] && FILES="$FILES gbos_thermal_hal"
 # The open desktop charge-control HAL (charge-control/build.sh, CHARGE_CONTROL_HAL=1 in gbos.cfg): optional.
 [ -f "$G/gbos_charge_control_hal" ] && FILES="$FILES gbos_charge_control_hal"
+# Optional clean-room Berberis VDSO trampoline, SGNight/libnb Houdini wrapper, and opt-in SELinux enforcing script.
+[ -f "$G/berberis_vdso.so" ] && FILES="$FILES berberis_vdso.so"
+[ -f "$G/libnb.so" ] && FILES="$FILES libnb.so"
+[ -f "$G/selinux_enforce.sh" ] && FILES="$FILES selinux_enforce.sh"
 # The gbOS86 Updater app (updater-app/, docs/system-update.md): optional, installed by hook.sh at boot when present.
 [ -f "$G/gbos86-updater.apk" ] && FILES="$FILES gbos86-updater.apk"
 # The tagged gbos.cfg the Updater app's boot options read (deploy_stick.sh / make_gbos86_image.sh put it on the stick; sets carry it).

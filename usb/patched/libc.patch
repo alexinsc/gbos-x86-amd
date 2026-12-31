@@ -1,0 +1,4 @@
+# Zen 3 isa_emu bypass for /apex/com.android.runtime/lib64/bionic/libc.so (1 GFNI in portable_simd_strchr_avx2, build 17068098). Made by tools/gen_binary_patch.py from tools/patch_isa_hot.py output.
+orig cb7b088eaf73ea0100a91d4c40052c519bb5809e64e1dd1168604bfeb74bea91
+new f8f1fca909a2ff8b602912a65c2092e0e5b4053fd63ae02da1ed793d7cb176c5
+at 657133 \305\375\161\361\007\305\375\327\310\220\220\220\220\220

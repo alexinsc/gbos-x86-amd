@@ -18,8 +18,9 @@
 | Area | Details |
 | :--- | :--- |
 | **Kernel `6.18.70-gbos-whl #71`** | Upgraded to `android17-6.18-lts` (`9a2b741e39`), built with **Zen 3 ThinLTO** (`ZEN3=1`) and **KernelSU `v3.3.2`**. Includes `asus-wmi` S3 hotkey fixes and `drm/dp_mst` dock hub retry fixes. |
-| **Mesa `26.3.3` + `libdrm 2.4.134`** | Rebuilt both `vulkan.radv.so` (RADV Vulkan HAL) and `radeonsi_drv_video.so` (VA-API `1.22.0`, encode + decode + VideoProc) with `-march=znver3`, `LTO=0` (matching Mesa 26.3.3 upstream policy), deferred swapchain binding, YV12 import fix, `queueCount=2` per-queue `hw_ctx`, BT.2020/BT.709/BT.601 YCbCr fallback, and decode dimension sync. |
-| **AMD Display & Video** | GFX9 tiled gralloc backend (`AMD_TILING=1`, `NV12`/`P010` scanout + VCN flags), HWC3 HDR & dock-reconnect `CleanupPriorFrameResources` crash fix (`HWC_PATCH=1` fallback via `hwc-cleanup.patch` when `hwc3-service.drm.hdr` is not bound), non-HDCP external monitor login fix (`LOGIN_ON_MONITOR=1` via `sysui-login.patch`), and `c2-cros-codecs` seccomp allowlist additions (`clock_nanosleep`, `mkdirat`). |
+| **Mesa `26.3.3` + `libdrm 2.4.134`** | Rebuilt both `vulkan.radv.so` (RADV Vulkan HAL) and `radeonsi_drv_video.so` (VA-API `1.22.0`, encode + decode + VideoProc) with `-march=znver3`, `LTO=0` (matching Mesa 26.3.3 upstream policy), deferred swapchain binding, YV12 import fix, `queueCount=2` per-queue `hw_ctx`, BT.2020/BT.709/BT.601 YCbCr fallback, decode dimension sync, and **Vulkan `1.3+`** (`ANDROID_STRICT` lifted in RADV). |
+| **AMD Display, Terminal GPU & Patch Diet** | GFX9 tiled gralloc backend (`AMD_TILING=1`, `NV12`/`P010` scanout + VCN flags), **AMD RADV Terminal GPU** (`TERMINAL_GPU=auto` enables AVF Gfxstream when `amdgpu` + RADV are active), HWC3 HDR & dock-reconnect fix via in-memory `.patch` files (`hwc3-hdr.patch`, `hwc-cleanup.patch`, `libhwui.patch`, `libc.patch`, `linker64.patch`, `libFraunhoferAAC.patch` — **20.4 MiB saved** in `usb/patched/`), non-HDCP external monitor login fix (`LOGIN_ON_MONITOR=1`), and `c2-cros-codecs` seccomp allowlist additions (`clock_nanosleep`, `mkdirat`). |
+| **ARM Translation & Security** | Clean-room `berberis_vdso.so` (`native_bridge_jni_trampolines`, zero Google bytes, preferred over `patched/libnative_bridge_vdso.so` when present), `SGNight/libnb` (`LIBNB=1`, Apache-2.0 `usb/libnb.so` patching Houdini in memory on Intel), self-hosted OTA feed (`tools/release.conf` -> `alexinsc/gbos-x86-amd`, branch `vivobook-m3402qa`), and opt-in `SELINUX_ENFORCE=0` (`usb/selinux_enforce.sh`, fails closed to permissive until kernel param, `.cil`, and `GBOS_SELINUX_CERT` are supplied). |
 | **Open Thermal HAL** | `thermal/` extended with `/sys/class/hwmon` support (`k10temp`, `amdgpu`, `mt7921_phy0`, `nvme`) so CPU/GPU/NVMe temperatures report natively in Android. |
 | **Open Charge-Control HAL** | New `charge-control/` implementing `IDesktopPowerChargeControl` AIDL (opt-in `CHARGE_CONTROL_HAL=1`) to toggle battery charging optimization (80% cap) from Android Settings on laptops exposing `charge_control_end_threshold`. |
 | **Audio & Peripherals** | ACP3x DMIC capture period fix (`2..8` periods, `1024..8192 B`), optional laptop speaker DSP profiles (`SPEAKER_PROFILE`), MediaTek MT7921 Wi-Fi/BT fixes (`disable_clc=1`), USB dock Ethernet preload (`r8152`, `r8153_ecm`, `ax88179`, `asix`), and `/dev/input` rebuild for first-connect USB/BT mouse & keyboard detection. |
@@ -119,8 +120,11 @@ Edit `gbos/gbos.cfg` on the boot partition (`GBOSSYS` or USB stick) to toggle fe
 | `AMD_HW_OVERLAYS` | `0` | Enable AMD DCN hardware overlay planes |
 | `RADV_CPU_BALANCED` | `1` | Switch `amd-pstate-epp` from performance to balanced under RADV (gated on `radv`) |
 | `PERF_TUNING` | `1` | Larger HWUI GPU caches, parallel `dex2oat`, disables `myasus` stub |
-| `HWC_PATCH` | `1` | Apply `hwc-cleanup.patch` to stock HWC3 service when `hwc3-service.drm.hdr` is not bound |
+| `HWC_PATCH` | `1` | Apply `hwc-cleanup.patch` to stock HWC3 service when `hwc3-hdr.patch` / `hwc3-service.drm.hdr` is not active |
 | `LOGIN_ON_MONITOR` | `1` | Apply `sysui-login.patch` so the PIN/login screen renders on non-HDCP external monitors |
+| `TERMINAL_GPU` | `auto` | Expose AVF Gfxstream Terminal GPU on verified Intel Gen 9+ or AMD `amdgpu` + RADV (`0` hides) |
+| `LIBNB` | `1` | Stage `SGNight/libnb` (`usb/libnb.so`) over Houdini on Intel to fix deadlocks & CPU checks (`0` disables) |
+| `SELINUX_ENFORCE` | unset (`0`) | Opt-in SELinux enforcing via `usb/selinux_enforce.sh` (fails closed until kernel param + `.cil` + cert exist) |
 | `CAD_REBOOT` | unset (`0`) | When `0`/unset, writes `0` to `/proc/sys/kernel/ctrl-alt-del` so Ctrl-Alt-Del does not hard-reboot |
 | `THERMAL_HAL` | `1` | Open thermal HAL (`k10temp`, `amdgpu`, `mt7921_phy0`, `nvme` hwmon) |
 | `CHARGE_CONTROL_HAL` | unset (`0`) | Open `IDesktopPowerChargeControl` AIDL HAL (80% charge limit toggle) |
@@ -128,7 +132,7 @@ Edit `gbos/gbos.cfg` on the boot partition (`GBOSSYS` or USB stick) to toggle fe
 | `DEVICE_POWER_SAVING` | unset (`0`) | Opt-in runtime PM (hard-excludes UVC webcam, MT7921, and USB docks) |
 | `ZRAM` | unset | Compressed swap size (e.g. `1` = half RAM, `75%`) |
 | `NVME_TUNE` | unset (`0`) | Set NVMe scheduler to `none` and tune `read_ahead_kb` |
-| `ISA_HOT_PATCHES` | unset (`0`) | Bind patched `libhwui.so`, `libc.so`, and `linker64` for hot AVX-VNNI/GFNI traps |
+| `ISA_HOT_PATCHES` | unset (`0`) | Apply `libhwui.patch`, `libc.patch`, `linker64.patch`, and `libFraunhoferAAC.patch` in memory (tmpfs) for hot AVX-VNNI/GFNI traps |
 | `CAM_UVC_FAST` | unset (`0`) | Disable USB autosuspend on `uvcvideo` webcams for faster startup |
 | `WIFI_COUNTRY` | unset | Regulatory domain (e.g. `FR`, `US`) |
 | `DEVICE_MODEL` | unset | Empty = stock Googlebook name; `auto` = DMI vendor/product; or custom string |

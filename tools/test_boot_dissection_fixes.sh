@@ -75,6 +75,7 @@ CP_CALLS=0
 gbos_modules_mount() { return 0; }
 gbos_modopts() { return 0; }
 gbos_load_soundwire_codecs() { :; }
+gbos_synaptics_intertouch() { :; }
 gbos_coldplug() { CP_CALLS=$((CP_CALLS + 1)); return 0; }
 gbos_preload_usb_net() { :; }
 gbos_wait_devices() { :; }
