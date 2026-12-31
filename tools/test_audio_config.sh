@@ -320,6 +320,43 @@ print('PYOK' if not bad else 'PYBAD'); sys.exit(1 if bad else 0)
 EOF
 if [ $? = 0 ]; then ok "sdw: Speaker pcm 2, Headphone pcm 0, jack mic pcm 1, no Deepbuffer PCM, jack names"; else bad "sdw mapping: $(cat $W/sdw.py.out)"; fi
 
+# ---- 5b2. SoundWire card with a Cirrus CS42L43 (Lenovo Yoga Slim 7 14ILL10 / 83JX, Lunar Lake, sidecar CS35L56 amps), from the
+#           hwdetect.txt of boot-3 (2026-11-18, kernel #46, topology sof-lnl-cs42l43-l0-4ch.tplg): Jack Out 0, Jack In 1, Speaker 2,
+#           HDMI 5-7, DMIC Raw 10, Deepbuffer Jack Out 31; the combo jack input is "<card> Jack" (soc_sdw_cs42l43.c), internal mic = PCH DMIC ---
+D=$(mk cs43)
+cat > $D/cards <<'EOF'
+ 0 [sofsoundwire   ]: sof-soundwire - sof-soundwire
+                      LENOVO-83JX-YogaSlim714ILL10-LNVNB161216
+EOF
+cat > $D/pcm <<'EOF'
+00-00: Jack Out (*) :  : playback 1
+00-01: Jack In (*) :  : capture 1
+00-02: Speaker (*) :  : playback 1
+00-05: HDMI1 (*) :  : playback 1
+00-06: HDMI2 (*) :  : playback 1
+00-07: HDMI3 (*) :  : playback 1
+00-10: DMIC Raw (*) :  : capture 1
+00-31: Deepbuffer Jack Out (*) :  : playback 1
+EOF
+cat > $D/input <<'EOF'
+N: Name="sof-soundwire Jack"
+N: Name="sof-soundwire HDMI/DP,pcm=5"
+N: Name="sof-soundwire HDMI/DP,pcm=6"
+N: Name="sof-soundwire HDMI/DP,pcm=7"
+EOF
+gen cs43 gbos-gen sofsoundwire sof-soundwire >/dev/null
+C=$W/out-cs43/gbos-gen/audio_config.xml
+wellformed "$C"
+chk "cs42l43: speaker pcm 2" "$C" "<PlaybackPCM>hw:sofsoundwire,2</PlaybackPCM>"
+chk "cs42l43: headphone pcm 0" "$C" "<PlaybackPCM>hw:sofsoundwire,0</PlaybackPCM>"
+chk "cs42l43: internal mic = DMIC Raw pcm 10" "$C" "<CapturePCM>hw:sofsoundwire,10</CapturePCM>"
+chk "cs42l43: headset mic = Jack In pcm 1" "$C" "<CapturePCM>hw:sofsoundwire,1</CapturePCM>"
+chk "cs42l43: combo jack device 'sof-soundwire Jack'" "$C" "<JackDev>sof-soundwire Jack</JackDev>"
+nochk "cs42l43: no Deepbuffer PCM" "$C" ",31<"
+wellformed "$ROOT/usb/audio/mixer_paths_sdw_cs42l43.xml" "$ROOT/usb/audio/mixer_paths_sdw_cs42l43_bridge.xml"
+chk "cs42l43 bridge: speaker PCM routed from DP6 to the amps over ASP" "$ROOT/usb/audio/mixer_paths_sdw_cs42l43_bridge.xml" '"cs42l43 ASPTX1 Input" value="DP6RX1"'
+chk "cs42l43: headphone digital volume unmuted (reset value 0 is mute)" "$ROOT/usb/audio/mixer_paths_sdw_cs42l43_bridge.xml" '"cs42l43 Headphone Digital Volume" value="229 229"'
+
 # ---- 5c. Dell Latitude 7320 Detachable: dedicated Speaker PCM 2 vs jack playback PCM 0 -------------------------------
 D=$(mk latitude7320)
 cat > $D/cards <<'EOF'
@@ -549,6 +586,9 @@ chk "hook: Surface mixer_paths only on the Surface (DMI), not on every sofsoundw
 chk "hook: Latitude 7320 mixer path requires matching card, model, and board" "$H" "grep -qi '0TNW0H' /sys/class/dmi/id/board_name"
 chk "hook: Latitude 7320 mixer path is installed only for its SoundWire card" "$H" 'cp $G/audio/mixer_paths_latitude_7320.xml /tmp/gbos-audio/$AC/mixer_paths.xml'
 chk "hook: Latitude 7320 audio config is installed with its mixer path" "$H" 'cp $G/audio/audio_config_latitude_7320.xml /tmp/gbos-audio/$AC/audio_config.xml'
+chk "hook: XPS 13 9350 mixer path requires matching card, model, and board" "$H" "grep -qi '0XPT8R' /sys/class/dmi/id/board_name"
+chk "hook: XPS 13 9350 mixer path is installed only for its SoundWire card" "$H" 'cp $G/audio/mixer_paths_xps_13_9350.xml /tmp/gbos-audio/$AC/mixer_paths.xml'
+chk "hook: XPS 13 9350 audio config is installed with its mixer path" "$H" 'cp $G/audio/audio_config_xps_13_9350.xml /tmp/gbos-audio/$AC/audio_config.xml'
 chk "hook: generated config is copied into the tmpfs" "$H" 'cp -r $ASRC/. $A/$AC/'
 nochk "hook: no bind mount of the initramfs /tmp config" "$H" 'mount --bind $ASRC $A/$AC'
 sh -n "$H" && sh -n "$GEN" && ok "sh -n hook.sh gen_config.sh" || bad "syntax"
@@ -594,6 +634,59 @@ if got != want:
 print('PYOK')
 EOF
 if [ $? = 0 ]; then ok "7320 config: InternalMic PCM 4, headset Mic PCM 1 / RT711"; else bad "7320 config: $(cat "$W/latitude7320-config.py.out")"; fi
+
+# ---- 6a2. Dell XPS 13 9350 (0XPT8R): dual RT1318 SmartAmps and RT714 SmartMic ------------------------------------
+M9350=$ROOT/usb/audio/mixer_paths_xps_13_9350.xml
+AC9350=$ROOT/usb/audio/audio_config_xps_13_9350.xml
+wellformed "$M9350" "$AC9350"
+python3 - "$M9350" > "$W/xps9350-mixer.py.out" 2>&1 <<'EOF'
+import sys, xml.etree.ElementTree as E
+r = E.parse(sys.argv[1]).getroot()
+speaker = {c.get('name'): c.get('value') for c in r.findall("./path[@name='Speaker']/ctl")}
+want_spk = {
+    'rt1318-1 RX Channel Select': 'L,L',
+    'rt1318-2 RX Channel Select': 'R,R',
+    'rt1318-1 DAC Switch': '1 1',
+    'rt1318-2 DAC Switch': '1 1',
+    'Speaker Switch': '1',
+    'Pre Mixer Speaker Playback Volume': '45 45',
+    'Post Mixer Speaker Playback Volume': '45 45',
+}
+if speaker != want_spk:
+    print(f'FAIL speaker controls {speaker}, want {want_spk}')
+    sys.exit(1)
+imic = {c.get('name'): c.get('value') for c in r.findall("./path[@name='InternalMic']/ctl")}
+want_imic = {
+    'rt714 FU0A Capture Switch': '0 0',
+    'rt714 ADC 22 Mux': 'DMIC3',
+    'rt714 ADC 23 Mux': 'DMIC4',
+    'rt714 FU02 Capture Switch': '1 1 1 1',
+    'rt714 FU02 Capture Volume': '47 47 47 47',
+}
+if imic != want_imic:
+    print(f'FAIL InternalMic controls {imic}, want {want_imic}')
+    sys.exit(1)
+print('PYOK')
+EOF
+if [ $? = 0 ]; then ok "xps 13 9350 mixer: dual RT1318 and RT714 capture controls match UCM2"; else bad "xps 13 9350 mixer: $(cat "$W/xps9350-mixer.py.out")"; fi
+python3 - "$AC9350" > "$W/xps9350-config.py.out" 2>&1 <<'EOF'
+import sys, xml.etree.ElementTree as E
+h = E.parse(sys.argv[1]).getroot().find('HiFi')
+got = {(name, field): h.findtext(f'{name}/{field}')
+       for name, field in (('Speaker', 'PlaybackPCM'), ('InternalMic', 'CapturePCM'),
+                           ('HDMI1', 'PlaybackPCM'), ('HDMI2', 'PlaybackPCM'), ('HDMI3', 'PlaybackPCM'))}
+want = {('Speaker', 'PlaybackPCM'): 'hw:sofsoundwire,2',
+        ('InternalMic', 'CapturePCM'): 'hw:sofsoundwire,4',
+        ('HDMI1', 'PlaybackPCM'): 'hw:sofsoundwire,5',
+        ('HDMI2', 'PlaybackPCM'): 'hw:sofsoundwire,6',
+        ('HDMI3', 'PlaybackPCM'): 'hw:sofsoundwire,7'}
+if got != want:
+    print(f'FAIL got {got}, want {want}')
+    sys.exit(1)
+print('PYOK')
+EOF
+if [ $? = 0 ]; then ok "xps 13 9350 config: Speaker PCM 2, InternalMic PCM 4, HDMI PCM 5-7"; else bad "xps 13 9350 config: $(cat "$W/xps9350-config.py.out")"; fi
+chk "hwdetect: preloads snd-soc-rt1318-sdw SoundWire amp codec" "$ROOT/usb/hwdetect.sh" "snd-soc-rt1318-sdw"
 
 # ---- 6b. mixer diagnostics: use bundled amixer when optional tinymix is absent --------------------------------------------
 M=$ROOT/usb/audio/mixdiag.sh

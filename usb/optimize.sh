@@ -474,6 +474,37 @@ if [ "$1" = powertool ]; then
     gbos_amd_powertool "$@"
     exit 0
 fi
+# --- power save (tested by tools/test_power.sh) ---
+# Opt-in (POWER_SAVE=1 in gbos.cfg -> ro.gbos.power_save=1): sets PCIe ASPM policy to powersupersave and enables PCI/USB runtime PM
+# (power/control=auto), skipping ath11k_pci (hook.sh keeps it on). SYSFS= and KMSG= are only for tests.
+gbos_power_save() {
+    [ "${POWER_SAVE_FORCE:-$(getprop ro.gbos.power_save 2>/dev/null)}" = 1 ] || return 0
+    _sys=${SYSFS:-/sys}
+    _aspm=unchanged
+    _ap="$_sys/module/pcie_aspm/parameters/policy"
+    if [ -w "$_ap" ]; then
+        if echo powersupersave > "$_ap" 2>/dev/null; then
+            _aspm=powersupersave
+        elif echo powersave > "$_ap" 2>/dev/null; then
+            _aspm=powersave
+        fi
+    fi
+    _pci=0; _usb=0; _skip=0
+    for _d in "$_sys"/bus/pci/devices/*; do
+        [ -w "$_d/power/control" ] || continue
+        _drv=$(readlink "$_d/driver" 2>/dev/null)
+        case "${_drv##*/}" in
+            ath11k_pci) _skip=$((_skip + 1)); continue ;;
+        esac
+        echo auto > "$_d/power/control" 2>/dev/null && _pci=$((_pci + 1))
+    done
+    for _d in "$_sys"/bus/usb/devices/*; do
+        [ -w "$_d/power/control" ] || continue
+        echo auto > "$_d/power/control" 2>/dev/null && _usb=$((_usb + 1))
+    done
+    echo "gbos-power-save: aspm=$_aspm pci_auto=$_pci usb_auto=$_usb skipped=$_skip" > "${KMSG:-/dev/kmsg}" 2>/dev/null
+}
+# --- end power save ---
 if [ "$1" = touchpad ]; then
     gbos_touchpad_defaults
     exit 0
@@ -505,6 +536,7 @@ else
 fi
 [ "$(getprop ro.gbos.device_power_saving)" != 1 ] || gbos_device_power
 gbos_touchpad_defaults
+gbos_power_save
 
 # ==============================================================================
 # 1. LOGGING

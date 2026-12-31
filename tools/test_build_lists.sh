@@ -8,7 +8,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 # install.sh's lists, as it builds them (FILES, gbos_fp, DIRS and the optional folders), on a fake stick with everything.
 G=$T/gbos; mkdir -p "$G"
-for d in sensors camera thermal display apps ipu6hal; do mkdir -p "$G/$d"; done
+for d in sensors camera thermal display apps ipu6hal ipu7hal; do mkdir -p "$G/$d"; done
 : > "$G/gbos_fp"; : > "$G/gbos_thermal_hal"; : > "$G/gbos_charge_control_hal"
 sed -n '/^FILES="/,/^for d in \$DIRS; do \[ -d/p' "$ROOT/usb/install.sh" | grep -v -e '^for d in \$DIRS' -e '^for f in \$FILES' > "$T/lists.sh"
 FILES=; DIRS=; . "$T/lists.sh"
@@ -23,7 +23,7 @@ check() { # tool, items it gets elsewhere
   tool=$1; elsewhere=$2
   for i in $FILES $DIRS; do
     skip "$i" "$elsewhere" && continue
-    grep -Eq "(^|[ \"])$i([ \";]|$)" "$ROOT/$tool" || { echo "FAIL: $tool does not copy $i (usb/install.sh does)"; fail=1; }
+    grep -Eq "(^|[ \"/])$i([ \";]|$)" "$ROOT/$tool" || { echo "FAIL: $tool does not copy $i (usb/install.sh does)"; fail=1; }
   done
 }
 # Everything hook.sh runs or reads from /postinstall/gbos/ must be in those lists (optimize.sh was in none: its
@@ -34,7 +34,7 @@ for i in $(grep -o '/postinstall/gbos/[A-Za-z0-9_.-]*' "$ROOT/usb/hook.sh" | sed
 done
 check tools/make_gbos86_image.sh "super.img super.layout sensors ipu6hal"
 check tools/install_dualboot.sh "super.img super.layout"
-check tools/deploy_stick.sh "super.img super.layout bootdisk.img firmware modules sensors ipu6hal"
+check tools/deploy_stick.sh "super.img super.layout bootdisk.img firmware modules sensors ipu6hal ipu7hal"
 # build.sh must build what the stick runs on the Latitude 7320: cameras on and the sensor sub-HAL from the prepared
 # inputs when present (usb/gbos.cfg keeps CAMERA_BRIDGE=0 on purpose), for the USB image and the dual-boot install.
 grep -q 'GBOS_IPU6_CAMERA_BRIDGE=${GBOS_IPU6_CAMERA_BRIDGE:-1}' "$ROOT/build.sh" || { echo "FAIL: build.sh does not turn the cameras on by default"; fail=1; }

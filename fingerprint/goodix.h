@@ -20,6 +20,8 @@
 
 #define GOODIX_VID 0x27c6
 #define GOODIX_PID 0x6384
+#define GOODIX_PID_633C 0x633c
+#define GOODIX_PID_MAJESTIC 0x6f94
 #define GOODIX_EP_OUT 0x01
 #define GOODIX_EP_IN 0x83
 #define GOODIX_USB_BULK 0xc0185502
@@ -60,6 +62,10 @@ struct goodix {
 	char fw_version[9];
 	bool delete_blocked;	/* a delete removed some other template too: no more deletes while this process runs */
 	int64_t slept_ref;	/* goodix_slept_ns() when the sensor was opened */
+	bool is_focaltech;
+	uint8_t ft_ep_in;
+	uint8_t ft_ep_out;
+	uint8_t ft_enroll_stages;
 };
 
 struct goodix_usb_bulk {
@@ -135,9 +141,15 @@ static inline int goodix_bulk(struct goodix *s, unsigned int ep, void *data,
 	return -GOODIX_ERRNO;
 }
 
+static inline bool goodix_pid_supported(uint16_t pid)
+{
+	return pid == GOODIX_PID || pid == GOODIX_PID_633C || pid == GOODIX_PID_MAJESTIC;
+}
+
 static inline bool goodix_probe_node(const char *path, uint16_t *pid)
 {
 	uint8_t descriptor[18];
+	uint16_t dev_pid;
 	int fd, n;
 
 	fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -145,11 +157,12 @@ static inline bool goodix_probe_node(const char *path, uint16_t *pid)
 		return false;
 	n = (int)read(fd, descriptor, sizeof(descriptor));
 	close(fd);
+	dev_pid = (uint16_t)(descriptor[10] | (uint16_t)descriptor[11] << 8);
 	if (n < (int)sizeof(descriptor) || descriptor[1] != 1 ||
 	    (descriptor[8] | (uint16_t)descriptor[9] << 8) != GOODIX_VID ||
-	    (descriptor[10] | (uint16_t)descriptor[11] << 8) != GOODIX_PID)
+	    !goodix_pid_supported(dev_pid))
 		return false;
-	*pid = (uint16_t)(descriptor[10] | (uint16_t)descriptor[11] << 8);
+	*pid = dev_pid;
 	return true;
 }
 
@@ -397,6 +410,9 @@ static inline void goodix_close(struct goodix *s)
 	goodix_clear_cancel(s);
 }
 
+static inline int ft_find(struct goodix *s);
+static inline int ft_open(struct goodix *s);
+
 static inline int goodix_open_once(struct goodix *s)
 {
 	static const uint8_t zero = 0;
@@ -407,8 +423,12 @@ static inline int goodix_open_once(struct goodix *s)
 
 	if (s->fd >= 0)
 		return 0;
-	if ((r = goodix_find(s)) < 0)
+	if ((r = goodix_find(s)) < 0) {
+		if (ft_find(s) == 0)
+			return ft_open(s);
 		return r;
+	}
+	s->is_focaltech = false;
 	s->fd = open(s->path, O_RDWR | O_CLOEXEC);
 	if (s->fd < 0)
 		return -GOODIX_ERRNO;
@@ -444,10 +464,11 @@ static inline int goodix_open_once(struct goodix *s)
 		GOODIX_LOGW("Goodix configuration status 0x%02x (continuing, as libfprint does)",
 			    response.result);
 	if (response.len >= 2)
-		GOODIX_LOGI("Goodix 27c6:6384 firmware %.8s ready, max stored prints %u",
-			    s->fw_version, (unsigned int)response.data[1]);
+		GOODIX_LOGI("Goodix 27c6:%04x firmware %.8s ready, max stored prints %u",
+			    (unsigned int)s->pid, s->fw_version, (unsigned int)response.data[1]);
 	else
-		GOODIX_LOGI("Goodix 27c6:6384 firmware %.8s ready", s->fw_version);
+		GOODIX_LOGI("Goodix 27c6:%04x firmware %.8s ready",
+			    (unsigned int)s->pid, s->fw_version);
 	s->slept_ref = GOODIX_SLEPT_NS();
 	return 0;
 fail:
@@ -502,6 +523,8 @@ static inline void goodix_emit(const struct goodix_ev *ev, int kind, int value)
 		ev->fn(ev->ctx, kind, value);
 }
 
+#include "focaltech.h"
+
 static inline int goodix_power_shield(struct goodix *s, uint8_t enabled)
 {
 	struct goodix_response response;
@@ -526,6 +549,8 @@ static inline int goodix_settle(struct goodix *s)
 
 	if (s->fd < 0)
 		return -ENODEV;
+	if (s->is_focaltech)
+		return ft_settle(s);
 	goodix_clear_cancel(s);
 	r = goodix_command_timeout(s, GOODIX_CMD_POWER_BUTTON_SHIELD, GOODIX_CMD_SHIELD_OFF,
 				   NULL, 0, false, 500, 1000, &response);
@@ -542,6 +567,9 @@ static inline int goodix_list_templates(struct goodix *s, struct goodix_template
 	struct goodix_response response;
 	size_t offset = 1;
 	int r;
+
+	if (s->is_focaltech)
+		return ft_list_templates(s, templates, count, fail);
 
 	if ((r = goodix_command(s, GOODIX_CMD_LIST, 0, &zero, 1, false, &response)) < 0)
 		return r;
@@ -680,6 +708,8 @@ static inline int goodix_enroll(struct goodix *s, const char *uid,
 
 	if (uid_len == 0 || uid_len > GOODIX_MAX_UID || uid[0] == ' ')
 		return -EINVAL;
+	if (s->is_focaltech)
+		return ft_enroll(s, uid, ev, fail, duplicate);
 	if ((r = goodix_list_templates(s, templates, &count, fail)) != GOODIX_OK)
 		return r;
 	if (count >= GOODIX_MAX_TEMPLATES) {
@@ -793,6 +823,8 @@ static inline int goodix_identify(struct goodix *s, const char *const *uids, int
 
 	if (count <= 0 || count > 255)
 		return -EINVAL;
+	if (s->is_focaltech)
+		return ft_identify(s, uids, count, ev, matched, fail);
 	if ((r = goodix_power_shield(s, GOODIX_CMD_SHIELD_ON)) < 0)
 		return r;
 	shield = true;
@@ -966,6 +998,8 @@ static inline int goodix_delete_template(struct goodix *s, const struct goodix_t
 
 	if (!t->uid_len)
 		return -EINVAL;
+	if (s->is_focaltech)
+		return ft_delete_template(s, t, fail);
 	if (s->delete_blocked) {
 		GOODIX_LOGW("delete %s not sent: an earlier delete removed other templates", t->uid);
 		*fail = GOODIX_FAILED;
@@ -1032,6 +1066,8 @@ static inline int goodix_delete(struct goodix *s, const char *uid, int *fail)
 	size_t count = 0;
 	int r;
 
+	if (s->is_focaltech)
+		return ft_delete(s, uid, fail);
 	if ((r = goodix_list_templates(s, templates, &count, fail)) != GOODIX_OK)
 		return r;
 	for (size_t i = 0; i < count; i++) {

@@ -85,7 +85,7 @@ _y('BT_HCIBTUSB_BCM', 'BT_HCIBTUSB_MTK', 'BT_HCIBTUSB_RTL', 'BT_HCIBTUSB_INTEL')
 # Graphics/brightness: i915 handles gen6..Raptor Lake; ACPI video + backlight class give brightness keys.
 _m('DRM_I915')
 _y('ACPI_VIDEO', 'BACKLIGHT_CLASS_DEVICE', 'DRM_I915_BACKLIGHT_HELPER')
-_m('DRM_XE')  # Arrow Lake and newer; optional
+_m('DRM_XE', 'DRM_ACCEL_IVPU')  # Lunar Lake / Arrow Lake GPU and Intel NPU (intel_vpu)
 # Touchpad / keyboard / sensors / ISH
 _y('PINCTRL_AMD', 'PINCTRL_INTEL', 'PINCTRL_SUNRISEPOINT', 'PINCTRL_ICELAKE', 'PINCTRL_TIGERLAKE', 'PINCTRL_ALDERLAKE',
    'PINCTRL_METEORLAKE', 'PINCTRL_JASPERLAKE', 'PINCTRL_ELKHARTLAKE', 'PINCTRL_LAKEFIELD', 'PINCTRL_GEMINILAKE',
@@ -117,7 +117,7 @@ _m('INTEL_THC_HID', 'INTEL_QUICKSPI', 'INTEL_QUICKI2C')
 # The RT1320 amp / RT721 jack codec are modules in Google's config already; listed so --check notices if they ever disappear.
 # Same values as the kernel that ran on the hardware (PINCTRL_INTEL_PLATFORM was a module there).
 _y('SERIAL_DEV_BUS', 'SURFACE_PLATFORMS', 'SURFACE_AGGREGATOR_BUS')
-_m('PINCTRL_INTEL_PLATFORM', 'SURFACE_AGGREGATOR', 'SURFACE_AGGREGATOR_REGISTRY', 'SURFACE_AGGREGATOR_HUB', 'SURFACE_HID_CORE', 'SURFACE_HID',
+_m('PINCTRL_INTEL_PLATFORM', 'SURFACE_AGGREGATOR', 'SURFACE_AGGREGATOR_REGISTRY', 'SURFACE_AGGREGATOR_HUB', 'SURFACE_AGGREGATOR_TABLET_SWITCH', 'SURFACE_HID_CORE', 'SURFACE_HID',
    'BATTERY_SURFACE', 'CHARGER_SURFACE', 'SURFACE_PLATFORM_PROFILE', 'SENSORS_SURFACE_FAN', 'IWLMLD',
    'SND_SOC_RT1320_SDW', 'SND_SOC_RT721_SDCA_SDW')
 GENERIC['SERIAL_8250_RUNTIME_UARTS'] = '4'
@@ -126,6 +126,9 @@ GENERIC['SERIAL_8250_RUNTIME_UARTS'] = '4'
 # SURFACE_GPE: lid wake (Pro 5 is in surface_gpe.c's DMI table); SOC_BUTTON_ARRAY + SURFACE_PRO3_BUTTON: power/volume buttons;
 # HID_IPTS: touchscreen + pen (drivers/hid/ipts, added by kernel/surface/apply.sh; iptsd in usb/surface reads it).
 _m('SURFACE_ACPI_NOTIFY', 'SURFACE_GPE', 'INPUT_SOC_BUTTON_ARRAY', 'SURFACE_PRO3_BUTTON', 'HID_IPTS')
+# Surface Pro 8 / 9: touchscreen + pen on the Intel Touch Host Controller (drivers/hid/ithc, added by kernel/surface/apply.sh; iptsd
+# reads its hidraw node like IPTS's). Confirmed on a Surface Pro 9 (issue 103).
+_m('HID_ITHC')
 # Surface Laptop 1/2: integrated keyboard (ACPI MSHW0096) uses surface_kbd.
 # This is distinct from SURFACE_HID, which serves newer Surface generations.
 _m('SURFACE_KBD')
@@ -145,11 +148,19 @@ _m('UCSI_ACPI', 'INTEL_MEI_HDCP')
 # keys: volume up/down, rotation lock). Latitude 7320 Detachable: ueventd logged "Unable to find a module for acpi:INT33D2" through
 # kernel #68, so its volume buttons had no driver. gpio-keys (KEYBOARD_GPIO, built in) reports press and release, so a held key repeats.
 _m('INPUT_SOC_BUTTON_ARRAY')
-_m('DELL_LAPTOP', 'DELL_WMI', 'DELL_SMBIOS', 'DELL_WMI_DESCRIPTOR', 'THINKPAD_ACPI', 'HP_WMI', 'IDEAPAD_LAPTOP',
+_m('DELL_LAPTOP', 'DELL_WMI', 'DELL_SMBIOS', 'DELL_WMI_DESCRIPTOR', 'THINKPAD_ACPI', 'HP_WMI', 'IDEAPAD_LAPTOP', 'LENOVO_YMC',
    'ASUS_WMI', 'ASUS_NB_WMI', 'ACER_WMI', 'SAMSUNG_LAPTOP', 'MSI_WMI', 'TOSHIBA_ACPI', 'SONY_LAPTOP',
    'FUJITSU_LAPTOP', 'PANASONIC_LAPTOP', 'LG_LAPTOP', 'INTEL_HID_EVENT', 'INTEL_VBTN', 'INTEL_WMI_SBL_FW_UPDATE',
    'INTEL_PMC_CORE', 'INT3400_THERMAL', 'INT340X_THERMAL', 'INTEL_RAPL', 'X86_PKG_TEMP_THERMAL', 'WMI',
-   'CHROME_PLATFORMS', 'ACPI_WMI', 'RFKILL_INPUT')
+   'ACPI_WMI', 'RFKILL_INPUT')
+# /dev/cpu/N/msr for root tools (issue 120: firmware asserts BD PROCHOT and holds the CPU at 800 MHz; clearing bit 0 of MSR 0x1FC
+# needs MSR access from userspace). Built in: msr.ko has no device table, so modalias coldplug would never load it.
+_y('X86_MSR')
+# ChromeOS platforms & EC keyboard backlight (Chromebooks with UEFI, e.g. ASUS C436 / hatch).
+# CHROME_PLATFORMS is a boolean menuconfig symbol, so it must be =y (setting =m caused olddefconfig to drop it).
+_y('CHROME_PLATFORMS')
+_m('CROS_EC', 'CROS_EC_LPC', 'MFD_CROS_EC_DEV', 'CROS_KBD_LED_BACKLIGHT', 'CROS_EC_CHARDEV',
+   'LEDS_CROS_EC', 'CHROMEOS_TBMC', 'CHROMEOS_ACPI')
 # AMD s2idle: without amd_pmc the SoC never reaches S0i3 during suspend (amdgpu logs "Power consumption will be higher as the kernel
 # has not been compiled with CONFIG_AMD_PMC", ~40% battery overnight; issue 51). Binds by ACPI id (AMDI0005..) through coldplug.
 # AMD_PMF is left out: it needs AMDTEE + AMD_SFH_HID and is not required for S0i3.
@@ -162,8 +173,9 @@ _m('MMC_SDHCI', 'MMC_SDHCI_PCI', 'MMC_REALTEK_PCI', 'MISC_RTSX_PCI', 'MISC_RTSX_
 # Intel IPU6 cameras (Latitude 7320: PCI 8086:9a19; front OVTI5678 and rear OVTI8856).
 # Board data and sensor/VCM wiring are applied by isa_emu_patch/camera_7320.py.
 # Android Camera3 integration and hardware frame capture remain separate requirements.
-_y('MEDIA_PCI_SUPPORT')
-_m('IPU_BRIDGE', 'VIDEO_INTEL_IPU6', 'VIDEO_OV5675', 'VIDEO_OV8856', 'VIDEO_DW9714', 'INTEL_SKL_INT3472',
+_y('MEDIA_PCI_SUPPORT', 'STAGING', 'STAGING_MEDIA')
+_m('IPU_BRIDGE', 'VIDEO_INTEL_IPU6', 'VIDEO_INTEL_IPU7', 'USB_USBIO', 'GPIO_USBIO', 'I2C_USBIO',
+   'VIDEO_OV5675', 'VIDEO_OV8856', 'VIDEO_OV02C10', 'VIDEO_DW9714', 'VIDEO_VD55G', 'INTEL_SKL_INT3472',
    'GPIO_TPS68470', 'REGULATOR_TPS68470', 'COMMON_CLK_TPS68470')
 # Audio: every common HDA codec, plus SOF for machines with DMIC/SoundWire (HDA is still preferred when it works).
 _m('SND_HDA_CODEC_CIRRUS', 'SND_HDA_CODEC_CS420X', 'SND_HDA_CODEC_CS421X', 'SND_HDA_CODEC_CS8409', 'SND_HDA_CODEC_CONEXANT',
@@ -186,7 +198,10 @@ _m('SND_SOC_SOF_PCI', 'SND_SOC_SOF_ACPI', 'SND_SOC_SOF_INTEL_COMMON', 'SND_SOC_S
    'SND_SOC_INTEL_SOUNDWIRE_SOF_MACH', 'SND_SOC_INTEL_SOF_RT5682_MACH', 'SND_SOC_INTEL_SOF_SSP_AMP_MACH',
    'SND_SOC_INTEL_SOF_CS42L42_MACH', 'SND_SOC_INTEL_SOF_ES8336_MACH', 'SND_SOC_INTEL_SOF_NAU8825_MACH',
    'SND_SOC_INTEL_SOF_DA7219_MACH', 'SND_SOC_INTEL_SOF_PCM512x_MACH', 'SND_SOC_INTEL_SOF_CIRRUS_COMMON',
-   'SND_SOC_INTEL_HDA_DSP_COMMON', 'SND_SOC_INTEL_SKL_HDA_DSP_GENERIC_MACH', 'SND_SOC_DMIC', 'SND_SOC_HDAC_HDMI', 'SND_SOC_RT5682_I2C', 'SND_SOC_RT5682_SDW',
+   'SND_SOC_INTEL_HDA_DSP_COMMON', 'SND_SOC_INTEL_SKL_HDA_DSP_GENERIC_MACH',
+   'SND_SOC_INTEL_AVS', 'SND_SOC_INTEL_AVS_MACH_DA7219', 'SND_SOC_INTEL_AVS_MACH_MAX98373',
+   'SND_SOC_INTEL_AVS_MACH_DMIC', 'SND_SOC_INTEL_AVS_MACH_HDAUDIO', 'SND_SOC_INTEL_AVS_MACH_PROBE',
+   'SND_SOC_DMIC', 'SND_SOC_HDAC_HDMI', 'SND_SOC_RT5682_I2C', 'SND_SOC_RT5682_SDW',
    'SND_SOC_RT711_SDW', 'SND_SOC_RT711_SDCA_SDW', 'SND_SOC_RT715_SDW', 'SND_SOC_RT1308_SDW', 'SND_SOC_RT1316_SDW',
    'SND_SOC_RT1318_SDW', 'SND_SOC_RT712_SDCA_SDW', 'SND_SOC_RT722_SDCA_SDW', 'SND_SOC_MAX98357A', 'SND_SOC_MAX98373_I2C',
    'SND_SOC_MAX98390', 'SND_SOC_CS42L42', 'SND_SOC_ES8336', 'SND_SOC_NAU8825', 'SND_SOC_DA7219', 'SND_SOC_RT1011',
@@ -226,7 +241,7 @@ REQUIRED = ['DRM_I915', 'TRIM_UNUSED_KSYMS', 'MODULE_SIG_PROTECT', 'ANDROID_BIND
             'MOUSE_PS2_ELANTECH', 'MOUSE_PS2_ELANTECH_SMBUS', 'MOUSE_ELAN_I2C_SMBUS',
             'SND_HDA_SCODEC_MAX98390_I2C', 'SURFACE_KBD',
             'INTEL_VSEC', 'INTEL_PMT_TELEMETRY', 'INTEL_PMC_CORE',
-            'UCSI_ACPI', 'INTEL_MEI_HDCP']
+            'UCSI_ACPI', 'INTEL_MEI_HDCP', 'X86_MSR', 'HID_ITHC']
 
 
 def parse(text):
