@@ -11,5 +11,5 @@
     <bool name="config_additional_system_update_setting_enable">true</bool>
     <string name="additional_system_update">org.gbos86.updater</string>
     <string name="additional_system_update_menu">org.gbos86.updater.MainActivity</string>
-    <string name="additional_system_update_settings_list_item_title">gbOS86 updates</string>
+    <string name="additional_system_update_settings_list_item_title">gbOS86 Control</string>
 </resources>
