@@ -61,13 +61,25 @@ log "waiting for LABEL=GBOS (USB) or LABEL=GBOSSYS (NVMe) ..."
 # Polled every 0.25 s once GBOSSYS is there (n and still count quarter seconds). With whole seconds and a 2 s settle the
 # check could fire at 3 s at the earliest, and a dock adding devices for ~1.5 s pushed it to 5 s (Latitude 7320 NVMe boot 16,
 # 36 USB devices). Settle: no new USB device for STICK_SETTLE_Q quarter seconds (default 6 = 1.5 s); still at most 6 s.
-STICK=; SYS=; n=0; usbn=; still=0; waited=0
+STICK=; SYS=; n=0; usbn=; still=0; waited=0; _fast_checked=0; _fast_nvme=0
 while [ $waited -lt 240 ]; do
   mdev -s
   STICK=$(findfs LABEL=GBOS 2>/dev/null)
   SYS=$(findfs LABEL=GBOSSYS 2>/dev/null)
   [ -n "$STICK" ] && break
   if [ -n "$SYS" ]; then
+    if [ "$_fast_checked" = 0 ]; then
+      _fast_checked=1
+      mkdir -p /gbos
+      if mount -t vfat -o ro "$SYS" /gbos 2>/dev/null; then
+        grep -q '^FAST_NVME_BOOT=1' /gbos/gbos/gbos.cfg 2>/dev/null && _fast_nvme=1
+        umount /gbos 2>/dev/null || umount -l /gbos 2>/dev/null
+      fi
+      if [ "$_fast_nvme" = 1 ]; then
+        log "fast NVMe boot: GBOSSYS found ($SYS), skipping USB settle wait (FAST_NVME_BOOT=1)"
+        break
+      fi
+    fi
     n=$((n+1)); [ $n -ge 24 ] && break
     _u=$(usb_settled) && _ok=1 || _ok=0
     if [ "$_u" = "$usbn" ]; then still=$((still+1)); else still=0; usbn=$_u; fi

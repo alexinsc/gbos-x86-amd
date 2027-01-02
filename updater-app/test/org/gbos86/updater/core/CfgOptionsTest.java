@@ -83,7 +83,7 @@ public class CfgOptionsTest {
         check("check refuses 2 for a switch", CfgOptions.check(c, "2") != null);
 
         CfgOptions.Parsed r = CfgOptions.parse(read(a[1]));
-        check("usb/gbos.cfg: 53 options, none skipped", r.options.size() == 53 && r.skipped.isEmpty());
+        check("usb/gbos.cfg: 54 options, none skipped", r.options.size() == 54 && r.skipped.isEmpty());
         CfgOptions.Option flagOpt = new CfgOptions.Option();
         flagOpt.group = CfgOptions.FLAGS;
         check("isFlag matches System flags group only", CfgOptions.isFlag(flagOpt) && !CfgOptions.isFlag(find(r, "ZRAM")));

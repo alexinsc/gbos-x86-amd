@@ -843,7 +843,9 @@ gbos_configure_boot_debug() {
     start gbos_logcat_boot'
     GBOS_DEBUG_DIAGNOSTIC_START='    start gbos_audiodiag
     start gbos_displaydiag
-    start gbos_aidiag'
+    start gbos_aidiag
+    start gbos_powerdiag
+    start gbos_sensordiag'
     GBOS_DRM_DEBUG_STOP='    write /sys/module/drm/parameters/debug 0'
   fi
 }
@@ -2787,8 +2789,6 @@ $GBOS_KVM_TRACE_STOP
     $TRUSTYSTOP
 $SKIPSETUP_START
     start gbos_optimize
-    start gbos_powerdiag
-    start gbos_sensordiag
 $GBOS_SLEEPDIAG_START
 $GBOS_KEYLOG_START
 $GBOS_POWERBTN_START

@@ -119,4 +119,38 @@ reset; echo "failed x 1" > "$G/selinux.state"; run 0
 [ ! -f "$G/selinux.state" ] || fail "SELINUX_ENFORCE=0 did not clear failed state"
 pass "SELINUX_ENFORCE=0 clears failed state"
 
+# Policy cache: compile once, hit cache on matching key, recompile when .cil changes
+reset; FROM=nvme; CC_COUNT=$T/cc_count; echo 0 > "$CC_COUNT"
+run_counted() (
+  SELINUX_ENFORCE=1
+  GBOS_ENFORCE_PARAM=$T/param
+  GBOS_SELINUX_CERT=$DUMMY_CERT
+  log() { echo "$*" >> "$T/log"; }
+  umount() { cp "$1.orig" "$1"; }
+  mount() {
+    eval "_l=\$$#"
+    cp "$_l" "$_l.orig"; echo "x $_l x" >> "$T/mounts"
+    case "$_l" in *precompiled_sepolicy) _f=policy;; *mac_permissions.xml) _f=mac;; *) _f=seapp;; esac
+    cp "$T/tmpsel/$_f" "$_l"
+  }
+  . "$T/s.sh"
+  gbos_selinux_compile() {
+    _n=$(cat "$CC_COUNT"); echo $((_n + 1)) > "$CC_COUNT"
+    echo "compiled-$((_n + 1))" > "$2"
+  }
+  gbos_selinux_enforce "$A"
+)
+run_counted
+[ "$(cat "$CC_COUNT")" = 1 ] && [ -s "$G/selinux.cache" ] && [ -s "$G/selinux.cache.key" ] && grep -q ', compiled)' "$T/log" || fail "cache miss: first boot did not compile and populate cache"
+pass "cache: first boot compiles and populates selinux.cache"
+cp "$G/selinux.cache" "$T/c"; cp "$G/selinux.cache.key" "$T/ck"; reset; cp "$T/c" "$G/selinux.cache"; cp "$T/ck" "$G/selinux.cache.key"
+run_counted
+[ "$(cat "$CC_COUNT")" = 1 ] && grep -q ', cached)' "$T/log" || fail "cache hit: second boot recompiled instead of using cache"
+pass "cache: matching key skips compile and logs cached"
+cp "$G/selinux.cache" "$T/c"; cp "$G/selinux.cache.key" "$T/ck"; reset; cp "$T/c" "$G/selinux.cache"; cp "$T/ck" "$G/selinux.cache.key"
+printf '%s\n' ';; invalidated' >> "$G/selinux_enforce.cil"
+run_counted
+[ "$(cat "$CC_COUNT")" = 2 ] && grep -q ', compiled)' "$T/log" || fail "cache invalidation: changed cil did not recompile"
+pass "cache: changed cil invalidates key and recompiles"
+
 echo "SELINUX_ENFORCE_TEST_PASS ($ok)"

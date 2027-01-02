@@ -68,11 +68,24 @@ gbos_selinux_enforce() { # $1 = Android root
   if [ "$_s" = failed ] && [ "$_k" = "$_key" ]; then
     log "hook: selinux: enforcing NOT on: previous boot with it on (boot-$_n) did not finish or kept crashing; set SELINUX_ENFORCE=0 for one boot to retry"; return 0
   fi
-  _d=/dev/.gbos-selinux; mkdir -p "$_d" && cp "$G/selinux_enforce.cil" "$_d/gbos.cil" || { log "hook: selinux: enforcing NOT on: no work folder"; return 0; }
-  if ! _o=$(gbos_selinux_compile "$1" "$_d/policy"); then
-    log "hook: selinux: enforcing NOT on: the policy did not compile: $(printf '%s' "$_o" | tr '\n' ' ' | cut -c1-300)"; rm -rf "$_d"; return 0
+  _cache=$G/selinux.cache
+  _ckey=$G/selinux.cache.key
+  _cached=0
+  mkdir -p /tmp/selinux
+  if [ -s "$_cache" ] && [ "$(cat "$_ckey" 2>/dev/null)" = "$_key" ] && cp "$_cache" /tmp/selinux/policy; then
+    _cached=1
+  else
+    _d=/dev/.gbos-selinux; mkdir -p "$_d" && cp "$G/selinux_enforce.cil" "$_d/gbos.cil" || { log "hook: selinux: enforcing NOT on: no work folder"; return 0; }
+    if ! _o=$(gbos_selinux_compile "$1" "$_d/policy"); then
+      log "hook: selinux: enforcing NOT on: the policy did not compile: $(printf '%s' "$_o" | tr '\n' ' ' | cut -c1-300)"; rm -rf "$_d"; return 0
+    fi
+    mv "$_d/policy" /tmp/selinux/policy; rm -rf "$_d"
+    if cp /tmp/selinux/policy "$_cache.part" 2>/dev/null && mv -f "$_cache.part" "$_cache"; then
+      printf '%s\n' "$_key" > "$_ckey" 2>/dev/null || rm -f "$_cache" "$_ckey"
+    else
+      rm -f "$_cache.part" 2>/dev/null
+    fi
   fi
-  mkdir -p /tmp/selinux && mv "$_d/policy" /tmp/selinux/policy; rm -rf "$_d"
   _i=$1/system/etc/init; _e=$1/system/etc/selinux
   if ! _o=$(gbos_selinux_files "$1" 2>&1); then
     log "hook: selinux: enforcing NOT on: could not put the files in place: $(printf '%s' "$_o" | tr '\n' ' ' | cut -c1-200)"
@@ -88,7 +101,7 @@ gbos_selinux_enforce() { # $1 = Android root
     sed '/\/postinstall\//s/u:r:shell:s0/u:r:gbos:s0/' "$_f" > /tmp/selinux/rc && cat /tmp/selinux/rc > "$_f" || log "hook: selinux: $_f keeps the shell label"
   done
   echo "trying $_key $N" > "$_st"; sync
-  if echo 1 > "$_p" 2>/dev/null && [ "$(cat "$_p")" = 1 ]; then log "hook: selinux: enforcing ON (policy $(wc -c < /tmp/selinux/policy) bytes, key $_key)"
+  if echo 1 > "$_p" 2>/dev/null && [ "$(cat "$_p")" = 1 ]; then log "hook: selinux: enforcing ON (policy $(wc -c < /tmp/selinux/policy) bytes, key $_key, $([ "$_cached" = 1 ] && echo cached || echo compiled))"
   else rm -f "$_st"; log "hook: selinux: enforcing NOT on: the kernel refused (our policy is loaded, it only logs)"; fi
 }
 

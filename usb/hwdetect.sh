@@ -979,7 +979,9 @@ gbos_hwdetect() {
   # stage0 runs this, then hook.sh again in the same shell. The report takes ~1 s (NVMe boot 30: 10.04 -> 10.98 s and again 11.80 ->
   # 12.80 s), so the second call rewrites it only when the set of loaded modules changed since the first.
   _hwm=$(cut -d' ' -f1 ${GBOS_PROC_MODULES:-/proc/modules} 2>/dev/null | sort | md5sum | cut -c1-32)
-  if [ -n "${GBOS_HW_REPORTED:-}" ] && [ "$_hwm" = "$GBOS_HW_REPORTED" ]; then
+  if [ "${DEBUG_LOGS:-}" = 0 ]; then
+    log "hwdetect: report skipped (DEBUG_LOGS=0)"
+  elif [ -n "${GBOS_HW_REPORTED:-}" ] && [ "$_hwm" = "$GBOS_HW_REPORTED" ]; then
     log "hwdetect: report kept (no driver loaded since it was written)"
   else
     gbos_hw_report; GBOS_HW_REPORTED=$_hwm
