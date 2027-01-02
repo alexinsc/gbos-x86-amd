@@ -726,6 +726,46 @@ gbos_user_profiles() {
 }
 gbos_user_profiles
 
+# Hide the taskbar Phone/App Cast button next to the G pill via a static NexusLauncher RRO
+# (clears string/remote_apps_package_name so RemoteAppsPackageProvider hides mRemoteAppsButtonContainer
+# at boot without affecting Phone Hub notifications). Active when HIDE_APPCAST=1 (default) or DISABLE_PHONEHUB=1.
+gbos_hide_remote_apps() {
+  _hr_dir=${NEWROOT:-/new}/product/overlay
+  _hr_apk=gbos-hide-remote-apps.apk
+  _hr_src=$G/display/$_hr_apk
+  _hr_keep=${GBOS_HR_KEEP:-/tmp/povl}
+  if [ "${HIDE_APPCAST:-1}" = 0 ] && [ "${DISABLE_PHONEHUB:-0}" != 1 ]; then
+    log "hook: taskbar phone icon kept (HIDE_APPCAST=0)"
+    return 0
+  fi
+  [ -s "$_hr_src" ] && [ -d "$_hr_dir" ] || return 0
+  cmp -s "$_hr_src" "$_hr_dir/$_hr_apk" && { log "hook: taskbar phone icon overlay in place"; return 0; }
+  if ! { cp "$_hr_src" "$_hr_dir/$_hr_apk.part" 2>/dev/null && mv -f "$_hr_dir/$_hr_apk.part" "$_hr_dir/$_hr_apk"; }; then
+    rm -f "$_hr_dir/$_hr_apk.part" 2>/dev/null
+    if ! { mkdir -p "$_hr_keep" && mount --bind "$_hr_dir" "$_hr_keep" && mount -t tmpfs -o mode=0755 tmpfs "$_hr_dir"; }; then
+      log "hook: taskbar phone icon NOT hidden (cannot make /product/overlay writable)"; return 1
+    fi
+    _hr_lost=0
+    for _hr_f in "$_hr_keep"/*; do
+      [ -e "$_hr_f" ] || continue
+      if [ -d "$_hr_f" ]; then
+        mkdir "$_hr_dir/${_hr_f##*/}" && mount --bind "$_hr_f" "$_hr_dir/${_hr_f##*/}" || _hr_lost=$((_hr_lost + 1))
+      else
+        touch "$_hr_dir/${_hr_f##*/}" && mount --bind "$_hr_f" "$_hr_dir/${_hr_f##*/}" || _hr_lost=$((_hr_lost + 1))
+      fi
+    done
+    if [ "$_hr_lost" != 0 ]; then
+      umount -l "$_hr_dir" 2>/dev/null
+      log "hook: taskbar phone icon NOT hidden ($_hr_lost of Google's product overlays could not be kept; /product/overlay restored)"
+      return 1
+    fi
+    cp "$_hr_src" "$_hr_dir/$_hr_apk" || { umount -l "$_hr_dir" 2>/dev/null; log "hook: taskbar phone icon NOT hidden (copy failed)"; return 1; }
+  fi
+  chmod 0644 "$_hr_dir/$_hr_apk"
+  log "hook: taskbar phone icon hidden ($_hr_apk in /product/overlay)"
+}
+gbos_hide_remote_apps
+
 # Input devices Android should never open (gbos.cfg IGNORE_INPUT_DEVICES="name, name", exact names from
 # /proc/bus/input/devices). A wireless mouse's receiver often has a full keyboard interface ("2.4G Receiver" 3554:fc06
 # on the Latitude 7320 owner's mouse): Gboard then stays in its physical-keyboard mode and shows no on-screen keyboard,
@@ -2712,6 +2752,7 @@ on early-init
     restorecon_recursive /dev/bus
     restorecon /system/lib64/libhwui.so
     restorecon /product/overlay/gbos-user-types.apk
+    restorecon /product/overlay/gbos-hide-remote-apps.apk
     restorecon /vendor/overlay/gbos-updater-settings.apk
     restorecon /vendor/overlay/gbos-monitor-sound.apk
     restorecon /vendor/overlay/gbos-terminal-gfxstream.apk

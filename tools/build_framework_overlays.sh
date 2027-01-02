@@ -2,15 +2,16 @@
 # Build (or, with --check, verify) gbOS86 static framework-res overlays (ported from Stark869/project-dessert-x86):
 #   usb/display/gbos-user-types.apk      <- framework-overlay/user-types    (Private Space + app cloning, priority 201)
 #   usb/display/gbos-monitor-sound.apk   <- framework-overlay/monitor-sound (HDMI/DP auto audio switching, priority 105)
+#   usb/display/gbos-hide-remote-apps.apk <- framework-overlay/hide-remote-apps (hide taskbar Phone/App Cast button, priority 201)
 # Uses the Android SDK's aapt2, zipalign, and apksigner (ANDROID_HOME or ANDROID_SDK, default ~/Android/Sdk;
 # build-tools 36.0.0 with fallback 35.0.0; platform android-36 with fallback android-35). Signed with a throwaway
 # RSA-2048 key so no private key is ever kept or committed (matching tools/build_settings_updater_overlay.sh; Android
 # only requires a valid v2 signature on a preinstalled static overlay).
 #
-#   tools/build_framework_overlays.sh                           build both APKs
-#   tools/build_framework_overlays.sh --check                   verify both APKs match sources and pass apksigner
-#   tools/build_framework_overlays.sh <user-types|monitor-sound> [OUT.apk]
-#   tools/build_framework_overlays.sh --check <user-types|monitor-sound> [APK]
+#   tools/build_framework_overlays.sh                           build all three APKs
+#   tools/build_framework_overlays.sh --check                   verify all three APKs match sources and pass apksigner
+#   tools/build_framework_overlays.sh <user-types|monitor-sound|hide-remote-apps> [OUT.apk]
+#   tools/build_framework_overlays.sh --check <user-types|monitor-sound|hide-remote-apps> [APK]
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SDK=${ANDROID_HOME:-${ANDROID_SDK:-$HOME/Android/Sdk}}
@@ -66,8 +67,13 @@ run_one() {
       _default_apk=$ROOT/usb/display/gbos-monitor-sound.apk
       _tag=MONITOR_SOUND_OVERLAY
       ;;
+    hide-remote-apps)
+      _src=$ROOT/framework-overlay/hide-remote-apps
+      _default_apk=$ROOT/usb/display/gbos-hide-remote-apps.apk
+      _tag=HIDE_REMOTE_APPS_OVERLAY
+      ;;
     *)
-      echo "unknown overlay: $_name (expected user-types or monitor-sound)" >&2
+      echo "unknown overlay: $_name (expected user-types, monitor-sound, or hide-remote-apps)" >&2
       exit 2
       ;;
   esac
@@ -113,9 +119,10 @@ fi
 if [ $# -eq 0 ]; then
   run_one "$MODE" user-types
   run_one "$MODE" monitor-sound
+  run_one "$MODE" hide-remote-apps
 elif [ $# -le 2 ]; then
   run_one "$MODE" "$1" "${2:-}"
 else
-  echo "usage: build_framework_overlays.sh [--check] [user-types|monitor-sound [OUT.apk]]" >&2
+  echo "usage: build_framework_overlays.sh [--check] [user-types|monitor-sound|hide-remote-apps [OUT.apk]]" >&2
   exit 2
 fi

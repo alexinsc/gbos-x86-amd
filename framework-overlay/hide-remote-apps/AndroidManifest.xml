@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- gbOS86: hide the taskbar Phone/App Cast button next to the G pill when HIDE_APPCAST=1 (default)
+     or DISABLE_PHONEHUB=1. Static overlay of NexusLauncher (com.google.android.apps.nexuslauncher),
+     staged in /product/overlay by usb/hook.sh (gbos_hide_remote_apps) with priority 201 (> NexusLauncherOverlayDesktop's 2).
+     Sets string/remote_apps_package_name to empty so RemoteAppsPackageProvider hides the taskbar button
+     at boot without affecting Phone Hub notifications. Built by tools/build_framework_overlays.sh. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.gbos86.overlay.hideremoteapps">
+    <uses-sdk android:minSdkVersion="37" android:targetSdkVersion="37" />
+    <application android:hasCode="false" />
+    <overlay android:targetPackage="com.google.android.apps.nexuslauncher" android:isStatic="true" android:priority="201" />
+</manifest>
