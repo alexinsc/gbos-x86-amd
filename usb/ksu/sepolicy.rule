@@ -545,3 +545,15 @@ dontaudit shell hal_bluetooth_default binder { call }
 dontaudit shell hal_bootctl_default binder { call }
 dontaudit shell hal_camera_default binder { call }
 dontaudit shell hal_fingerprint_default binder { call }
+
+# boot-33 permissive cleanliness (gamebar prep, sysupdate, powerdiag, FAT shutdown watcher)
+allow shell system_data_root_file dir { setattr }
+allow shell system_data_root_file file { getattr open read setattr }
+allow shell app_data_file file { rename }
+allow shell sysfs_wakeup dir { open read search }
+allow shell sysfs_wakeup file { getattr }
+allow shell system_dlkm_file dir { getattr }
+allow shell tmpfs blk_file { getattr }
+allow kernel rootfs dir { write }
+allow kernel init dir { getattr }
+allow kernel ueventd dir { getattr open read search }

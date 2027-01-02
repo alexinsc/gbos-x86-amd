@@ -28,7 +28,7 @@ put() {  # put SRC DST(relative to gbos/): copy when different (DRY=1: only list
 }
 
 put_all() {
-for f in hook.sh stick_fat.sh optimize.sh install.sh aidiag.sh native_zygote.sh early_patch.sh sensor_vendor_overlay.sh sensor_trial_diag.sh tablet_mode.sh sensordiag.sh sleepdiag.sh hwdetect.sh mask_vendor_modules.sh apex_patch.sh crossystem libkm_compat.so system_ext_manifest.xml soft_gk gbos_fp gbos_thermal_hal gbos_charge_control_hal berberis_vdso.so libnb.so selinux_enforce.sh sysupdate.sh sysupdate.pub report.pub gbos86-updater.apk apps_install.sh phonehub_fix.sh phonehub-tool.jar ror_clear.sh icons.sh icon-tool.jar system_flags.sh gamebar_prep.sh; do put "$U/$f" "$f"; done
+for f in hook.sh stick_fat.sh optimize.sh install.sh aidiag.sh native_zygote.sh early_patch.sh sensor_vendor_overlay.sh sensor_trial_diag.sh tablet_mode.sh sensordiag.sh sleepdiag.sh hwdetect.sh mask_vendor_modules.sh apex_patch.sh crossystem libkm_compat.so system_ext_manifest.xml soft_gk gbos_fp gbos_thermal_hal gbos_charge_control_hal berberis_vdso.so libnb.so selinux_enforce.sh selinux_enforce.cil sysupdate.sh sysupdate.pub report.pub gbos86-updater.apk apps_install.sh phonehub_fix.sh phonehub-tool.jar ror_clear.sh icons.sh icon-tool.jar system_flags.sh gamebar_prep.sh; do put "$U/$f" "$f"; done
 # the tagged gbos.cfg for the Updater app's boot options (the stick's own gbos.cfg is the user's and is never replaced)
 put "$U/gbos.cfg" gbos.cfg.default
 for d in patched audio installer kmod ksu a11y surface thermal camera display apps; do

@@ -7,20 +7,18 @@
 #                           signing certificate, the kernel, and Google's policy: after a failure enforcing stays off
 #                           until one of them changes, or SELINUX_ENFORCE is set to 0 for one boot.
 #
-# Requirements before enabling SELINUX_ENFORCE=1 (NOT shipped yet — enforcing fails closed cleanly until all exist):
-#   1. A kernel exposing writable /sys/module/kernel/parameters/gbos_selinux_enforce (or legacy dessert_selinux_enforce).
-#      NOTE: kernel 6.18.70 #71 does NOT expose this sysfs parameter yet.
+# Requirements before enabling SELINUX_ENFORCE=1 (all shipped on kernel #72+ builds):
+#   1. A kernel exposing writable /sys/module/kernel/parameters/gbos_selinux_enforce (kernel #72+, or legacy dessert_selinux_enforce).
 #   2. $G/selinux_enforce.cil containing the gbOS86 CIL policy rules (domains gbos, gbos_app, etc.).
-#   3. GBOS_SELINUX_CERT set to the lowercase hex DER certificate of usb/gbos86-updater.apk (extracted from the real
-#      signing key with tools/apk_cert.py; do NOT ship a placeholder or upstream Dessert cert).
+#   3. GBOS_SELINUX_CERT set to the lowercase hex DER certificate of usb/gbos86-updater.apk (and usb/apps/gbos86-gamebar.apk,
+#      signed by the same RSA-3072 key).
 #
 # Coexistence with KernelSU live rules (usb/ksu/sepolicy.rule):
 #   This script runs in stage0 before switch_root and bind-mounts a compiled precompiled_sepolicy.
 #   usb/ksu/sepolicy.rule is applied later during `on post-fs-data` by `ksud sepolicy apply` when GBOS_SEPOLICY=1
-#   (default in hook.sh) to quiet permissive AVC storms. When turning on SELINUX_ENFORCE=1 after rebuilding the kernel
-#   and authoring selinux_enforce.cil, either verify ksud's live rules do not conflict with gbos.cil or set
-#   GBOS_SEPOLICY=0 once all required rules are consolidated into selinux_enforce.cil.
-GBOS_SELINUX_CERT=${GBOS_SELINUX_CERT:-}
+#   (default in hook.sh) to quiet permissive AVC storms. When turning on SELINUX_ENFORCE=1, verify ksud's live rules
+#   do not conflict with gbos.cil or set GBOS_SEPOLICY=0 once all required rules are consolidated into selinux_enforce.cil.
+GBOS_SELINUX_CERT=${GBOS_SELINUX_CERT-308203d830820240a003020102020900dbd12b237c1a82c8300d06092a864886f70d01010c05003019311730150603550403130e67624f53383620546f6f6c626f783020170d3236313233313039323535325a180f32303534303531383039323535325a3019311730150603550403130e67624f53383620546f6f6c626f78308201a2300d06092a864886f70d01010105000382018f003082018a0282018100bd0ee07217f577deeaae68346bbcb42b02e5c4127e3d3a765adcc088dc40e4f29898f0605a056a79dc3bbe4877ef6d36e105fba1dff30f7a747a811510e7dcb06d63b946304aab5d5a8e9cc2e1469e9d82b74105e7351377abef272bf035ac28f1fa0ec390dd16cf1eefc8e4dd527c33b6c9ba8bb2d9d04be120e5cfce85d1f4bbe54b5ea0184c100b26ca7a03648e652676c824279cd5574c6d8dd7de8f566c3f54a7b5d72d543c5d3488a01830f70b8aca771f8ee3eff73b3ad099a14829d872e3469f18a63973bea18bca85915f4a0bb54650252669da750316ba88a4fcc5c6231bcd77a4b251b222832fafc1fa610e4c4099727ab86212c2a7a55acdd6f00fa518bbdc6c37f54435d5ca87ac4dac9072f06fdb5c290adfb43f6760c771ee3754c79a6c1ae7d45269749777231c1e32d0eee875b85328bbe1bfba86cb47a2b7aaf9910aba29b03ad4aafca78534f3907c7fef01f8c7ac75062c0ed4ab4cfd6378e2dc311ff6a27ec69f4a01927df42c2e30ab3f2990f393884a348bdab3b90203010001a321301f301d0603551d0e041604142549a3302c49da18a21078201b910b852ef6697a300d06092a864886f70d01010c0500038201810010a0a542dc5b9c48f29b0c29c9b4b8784d68bdcb3cb419755da571938a7e6e9c395c72c264efe56a2935258869c9acef12810fb0c54b793ddc7238447df1315c8ed0911d3ed8638bd62065a6f1b3bc8862bbc050d2ca7514bb29cffe10caa8e49e304123ca205483109510a16d2102b626c048afd68478bcd012e558f0537817716c1fc0cca895a5d17bc0eacc37015ed387bacd30853c58e05c513a6000cb5712487ece192482209434fe0b3a64c5db90cb90aff5967b49fc21967cf18a40b44dffdf3a4e55e36918dbed027be595bc79579b79cc8a384fd23575ae5b82134c8075c7c6eb0e33e7461a50f47d2551df473779ba62c847384c39ac8d0e6e03e08a3dd29c2afd43501abe776b567ba3bda483c3e2c1ccf29abe2a442359777fcd8e6c878e9656a38fe2e9765f6374e4519cfdc42eab19940b489718ad7f0851cd979a9f55a419663d16ec17ef1c63a51236826cd6b4fbd62dfb487561efc50d4fa19bc39c79e7cb6f11de33e087c9944dc47b037e865386f5c308126d7f200d79}
 
 gbos_selinux_key() { # $1 = Android root
   { cat "$G/selinux_enforce.cil" "$G/selinux_enforce.sh" "$1"/system/etc/selinux/plat_sepolicy_and_mapping.sha256 "$1"/vendor/etc/selinux/precompiled_sepolicy 2>/dev/null
@@ -103,7 +101,9 @@ gbos_selinux_files() { # $1 = Android root; the policy, the domains of gbOS86's 
   sed "s#<policy>#&<signer signature=\"$GBOS_SELINUX_CERT\"><seinfo value=\"gbos\"/></signer>#" "$_e/plat_mac_permissions.xml" > $_t/mac || return 1
   grep -q 'seinfo value="gbos"' $_t/mac || { echo "no <policy> in plat_mac_permissions.xml"; return 1; }
   { cat "$_e/plat_seapp_contexts"
-    echo "user=_app seinfo=gbos isPrivApp=false name=org.gbos86.updater domain=gbos_app type=app_data_file levelFrom=all"
+    for _a in updater gamebar; do
+      echo "user=_app seinfo=gbos isPrivApp=false name=org.gbos86.$_a domain=gbos_app type=app_data_file levelFrom=all"
+    done
   } > $_t/seapp || return 1
   chmod 644 $_t/mac $_t/seapp $_t/policy
   mount --bind $_t/policy "$1/vendor/etc/selinux/precompiled_sepolicy" && mount --bind $_t/seapp "$_e/plat_seapp_contexts" \

@@ -28,6 +28,8 @@ JOBS=${2:-$(nproc)}
 VOL=${GBOS_KERNEL_VOLUME:-gbos-ksrc}
 C=${CLANG_DIR:-/build/inputs/clang-r584948b}
 ZEN3=${ZEN3:-0}
+AMD_UCODE=${AMD_UCODE:-1}
+AMD_UCODE_DIR=${AMD_UCODE_DIR:-/lib/firmware/amd-ucode}
 CONTAINER=${CONTAINER:-$(command -v docker || command -v podman || true)}
 [ -n "$CONTAINER" ] || { echo "neither docker nor podman is installed" >&2; exit 1; }
 
@@ -46,6 +48,19 @@ else
 fi
 chmod 755 "$W"
 chmod 644 "$BASE"
+# Stage AMD early CPU microcode into the temp /cfg bind mount (never committed to git).
+if [ "$AMD_UCODE" = 1 ] && [ -f "$AMD_UCODE_DIR/microcode_amd_fam19h.bin" ]; then
+  mkdir -p "$W/fw/amd-ucode"
+  _uc_list=""
+  for _uc in microcode_amd_fam17h.bin microcode_amd_fam19h.bin microcode_amd_fam1ah.bin; do
+    if [ -f "$AMD_UCODE_DIR/$_uc" ]; then
+      cp "$AMD_UCODE_DIR/$_uc" "$W/fw/amd-ucode/$_uc"
+      chmod 644 "$W/fw/amd-ucode/$_uc"
+      _uc_list="${_uc_list:+$_uc_list }amd-ucode/$_uc"
+    fi
+  done
+  [ -n "$_uc_list" ] && echo "AMD microcode staged for EXTRA_FIRMWARE: $_uc_list"
+fi
 
 "$CONTAINER" run --rm -i --platform linux/amd64 -v "$VOL":/build -v "$ROOT":/host:ro -v "$W":/cfg:z gbos-kbuild bash -s <<EOF
 set -e
@@ -128,7 +143,21 @@ cp /build/out/.config.new /build/out/.config
 /build/src/scripts/config --file /build/out/.config \\
   --set-str CMDLINE "\$CMDLINE_VAL" \\
   --set-str INITRAMFS_SOURCE ""
+if [ -f /cfg/fw/amd-ucode/microcode_amd_fam19h.bin ]; then
+  _uc_cfg=""
+  for _uc in microcode_amd_fam17h.bin microcode_amd_fam19h.bin microcode_amd_fam1ah.bin; do
+    [ -f "/cfg/fw/amd-ucode/\$_uc" ] && _uc_cfg="\${_uc_cfg:+\$_uc_cfg }amd-ucode/\$_uc"
+  done
+  /build/src/scripts/config --file /build/out/.config \\
+    --set-str EXTRA_FIRMWARE "\$_uc_cfg" \\
+    --set-str EXTRA_FIRMWARE_DIR "/cfg/fw"
+  echo "configured EXTRA_FIRMWARE=\$_uc_cfg"
+fi
 make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=\$CC_BIN olddefconfig > /dev/null
+if [ -f /cfg/fw/amd-ucode/microcode_amd_fam19h.bin ]; then
+  grep -q 'CONFIG_EXTRA_FIRMWARE=".*microcode_amd_fam19h.bin' /build/out/.config || { echo "EXTRA_FIRMWARE microcode assertion failed" >&2; exit 1; }
+  echo "AMD microcode config assertion: PASS"
+fi
 python3 /host/kernel/configure_whl.py --check /build/out/.config
 if [ "$ZEN3" = 1 ]; then
   for sym in CONFIG_HZ_1000=y CONFIG_SENSORS_K10TEMP=m CONFIG_DRM_AMDGPU_USERPTR=y CONFIG_LTO_CLANG_THIN=y CONFIG_X86_NATIVE_CPU=y CONFIG_AMD_PMC=m CONFIG_SND_HDA_RECONFIG=y CONFIG_SND_HDA_HWDEP=y CONFIG_SND_SOC_AMD_RENOIR_MACH=m; do

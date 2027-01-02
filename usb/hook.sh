@@ -2710,6 +2710,11 @@ on early-init
     restorecon_recursive /dev/dri
     restorecon_recursive /dev/snd
     restorecon_recursive /dev/bus
+    restorecon /system/lib64/libhwui.so
+    restorecon /product/overlay/gbos-user-types.apk
+    restorecon /vendor/overlay/gbos-updater-settings.apk
+    restorecon /vendor/overlay/gbos-monitor-sound.apk
+    restorecon /vendor/overlay/gbos-terminal-gfxstream.apk
 $GBOS_HWC_RC
 $GBOS_LOGIN_RC
 $GBOS_NTFS_RC
@@ -2730,6 +2735,8 @@ on boot
 $GBOS_VIRTUAL_LID_START
 $GBOS_FLAGS_EARLY
 on property:sys.boot_completed=1
+    # Marker for SELinux enforcing rollback detection (usb/selinux_enforce.sh): a boot without it never finished
+    write /postinstall/gbos/logs/boot-$N/boot-completed 1
 $GBOS_DRM_DEBUG_STOP
 $GBOS_KVM_TRACE_STOP
     # Speakup synth hardware probe causes kernel panic if unassigned

@@ -74,9 +74,10 @@ reset; FROM=nvme run 1
 [ "$(cat "$T/param")" = 1 ] || fail "on: kernel switch not enabled"
 grep -q 'u:r:gbos:s0' "$A/system/etc/init/gbos.rc" || fail "on: gbos.rc label not updated"
 grep -q 'seinfo=gbos isPrivApp=false name=org.gbos86.updater domain=gbos_app' "$A/system/etc/selinux/plat_seapp_contexts" || fail "on: updater domain missing"
+grep -q 'seinfo=gbos isPrivApp=false name=org.gbos86.gamebar domain=gbos_app' "$A/system/etc/selinux/plat_seapp_contexts" || fail "on: gamebar domain missing"
 grep -q "signature=\"$DUMMY_CERT\"" "$A/system/etc/selinux/plat_mac_permissions.xml" || fail "on: signer cert missing"
 grep -q "^trying .* 7$" "$G/selinux.state" || fail "on: selinux.state not trying"
-pass "on: everything in place (org.gbos86.updater, gbos.rc, trying state)"
+pass "on: everything in place (org.gbos86.updater, org.gbos86.gamebar, gbos.rc, trying state)"
 
 # Rollback detection: trying -> failed
 again() {
